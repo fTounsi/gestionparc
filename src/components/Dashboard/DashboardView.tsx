@@ -34,6 +34,7 @@ import {
 } from 'recharts';
 import { Vehicle, AlertNotification, UserRole, User, ActiveSidebarTab } from '../../types/fleet';
 import { Language } from '../../i18n/translations';
+import { FuelConsumptionBreakdown } from './FuelConsumptionBreakdown';
 
 interface DashboardViewProps {
   vehicles: Vehicle[];
@@ -328,7 +329,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between pt-0.5 border-t border-slate-100 dark:border-slate-800/60 font-mono">
             <span>{lang === 'ar' ? 'وفر متوقع بالحد من التباطؤ:' : 'Gain éco-conduite :'}</span>
-            <span className="text-emerald-600 dark:text-emerald-400 font-bold font-mono">-9.2% L</span>
+            <button
+              onClick={() => {
+                const el = document.getElementById('fuel-breakdown-section');
+                el?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300 font-bold font-mono text-[11px] underline cursor-pointer"
+            >
+              {lang === 'ar' ? 'تفاصيل الكفاءة (L/100km)' : 'Détails Efficacité →'}
+            </button>
           </div>
         </div>
 
@@ -677,7 +686,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* 4. Operational Fleet Distribution by Department & Quick Dispatch */}
+      {/* 4. Detailed Fuel Consumption & Efficiency Breakdown (Speed Profile Correlation) */}
+      <div id="fuel-breakdown-section" className="scroll-mt-6">
+        <FuelConsumptionBreakdown
+          vehicles={vehicles}
+          lang={lang}
+          period={period}
+          onSelectVehicleOnMap={onSelectVehicleOnMap}
+        />
+      </div>
+
+      {/* 5. Operational Fleet Distribution by Department & Quick Dispatch */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Department Breakdown */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-xs dark:shadow-2xl space-y-4">

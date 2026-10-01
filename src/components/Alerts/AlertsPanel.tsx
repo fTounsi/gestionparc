@@ -220,7 +220,7 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
                   alert.acknowledged
                     ? 'bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-70'
                     : alert.severity === 'critical'
-                    ? 'bg-rose-500/10 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800/80 shadow-xs dark:shadow-lg'
+                    ? 'bg-rose-500/10 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800/80 shadow-xs dark:shadow-lg animate-pulse'
                     : 'bg-amber-500/10 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/80 shadow-xs dark:shadow-lg'
                 }`}
               >

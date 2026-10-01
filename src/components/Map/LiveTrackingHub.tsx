@@ -26,7 +26,15 @@ import {
   Car,
   AlertTriangle,
   CheckCircle2,
-  X
+  X,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  PanelRightClose,
+  PanelRightOpen,
+  Sparkles,
+  ShieldAlert,
+  Check
 } from 'lucide-react';
 import { Vehicle, ViewLayoutMode, GeofenceZone } from '../../types/fleet';
 import { Language, translations } from '../../i18n/translations';
@@ -66,6 +74,15 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
   const [mapTileStyle, setMapTileStyle] = useState<'standard' | 'satellite' | 'dark'>('standard');
   const [inspectionVehicle, setInspectionVehicle] = useState<Vehicle | null>(null);
 
+  // Fullscreen & Control Room State
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreenHUDOpen, setIsFullscreenHUDOpen] = useState(true);
+  const [controlRoomTime, setControlRoomTime] = useState<string>('');
+  const [controlRoomDate, setControlRoomDate] = useState<string>('');
+  const [controlRoomSearch, setControlRoomSearch] = useState<string>('');
+  const fullscreenContainerRef = useRef<HTMLDivElement>(null);
+  const previousLayoutModeRef = useRef<ViewLayoutMode>('split');
+
   // Selected vehicle object
   const activeVehicle = vehicles.find((v) => v.id === selectedVehicleId) || vehicles[0];
 
@@ -74,6 +91,128 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
   const mapRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+
+  // Live Control Room Clock
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      setControlRoomTime(
+        now.toLocaleTimeString(lang === 'ar' ? 'ar-MA' : 'fr-FR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        })
+      );
+      setControlRoomDate(
+        now.toLocaleDateString(lang === 'ar' ? 'ar-MA' : 'fr-FR', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        })
+      );
+    };
+    updateClock();
+    const interval = setInterval(updateClock, 1000);
+    return () => clearInterval(interval);
+  }, [lang]);
+
+  // Fullscreen Handlers
+  const enterFullscreen = async () => {
+    previousLayoutModeRef.current = layoutMode;
+    setIsFullscreen(true);
+    try {
+      if (fullscreenContainerRef.current?.requestFullscreen) {
+        await fullscreenContainerRef.current.requestFullscreen();
+      } else if ((fullscreenContainerRef.current as any)?.webkitRequestFullscreen) {
+        await (fullscreenContainerRef.current as any).webkitRequestFullscreen();
+      }
+    } catch {
+      // Graceful CSS fixed viewport fallback active
+    }
+  };
+
+  const exitFullscreen = async () => {
+    setIsFullscreen(false);
+    if (layoutMode === 'table') {
+      setLayoutMode(previousLayoutModeRef.current);
+    }
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if ((document as any).webkitFullscreenElement) {
+        await (document as any).webkitExitFullscreen();
+      }
+    } catch {}
+  };
+
+  const toggleFullscreen = () => {
+    if (isFullscreen) {
+      exitFullscreen();
+    } else {
+      enterFullscreen();
+    }
+  };
+
+  // Keyboard shortcut (F / Escape) & document fullscreenchange sync
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const isDocFullscreen = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
+      if (!isDocFullscreen && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (!isInput) {
+        if (e.key === 'f' || e.key === 'F') {
+          e.preventDefault();
+          toggleFullscreen();
+        } else if (e.key === 'Escape' && isFullscreen) {
+          e.preventDefault();
+          exitFullscreen();
+        }
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFullscreen]);
+
+  // Invalidate Leaflet Map Size upon entering/exiting fullscreen or toggling HUD
+  useEffect(() => {
+    const timer1 = setTimeout(() => {
+      mapRef.current?.invalidateSize();
+    }, 100);
+    const timer2 = setTimeout(() => {
+      mapRef.current?.invalidateSize();
+    }, 350);
+    const timer3 = setTimeout(() => {
+      mapRef.current?.invalidateSize();
+    }, 700);
+
+    return () => {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+      clearTimeout(timer3);
+    };
+  }, [isFullscreen, layoutMode, isFullscreenHUDOpen]);
+
+  // Fly to vehicle on map
+  const handleFlyToVehicle = (v: Vehicle) => {
+    onSelectVehicle(v.id);
+    mapRef.current?.flyTo([v.latitude, v.longitude], 16, { animate: true, duration: 1.2 });
+  };
 
   // Counts
   const movingCount = vehicles.filter((v) => v.status === 'active' && v.speedKmH > 5).length;
@@ -116,6 +255,20 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
       if (sortBy === 'km') return b.todayDistanceKm - a.todayDistanceKm;
       return 0;
     });
+
+  // Filtered vehicles for control room HUD
+  const controlRoomVehicles = vehicles.filter((v) => {
+    if (!controlRoomSearch.trim()) return true;
+    const q = controlRoomSearch.toLowerCase();
+    return (
+      v.plate.toLowerCase().includes(q) ||
+      v.plateCode.toLowerCase().includes(q) ||
+      v.brand.toLowerCase().includes(q) ||
+      v.model.toLowerCase().includes(q) ||
+      (v.assignedDriver?.name.toLowerCase().includes(q) ?? false) ||
+      v.currentLocationName.toLowerCase().includes(q)
+    );
+  });
 
   // Map Initialization
   useEffect(() => {
@@ -369,6 +522,16 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
             </button>
           </div>
 
+          {/* Control Room Fullscreen Button */}
+          <button
+            onClick={toggleFullscreen}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-700 hover:from-emerald-500 hover:to-cyan-600 text-white text-xs font-bold shadow-md shadow-emerald-950/20 border border-emerald-400/30 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+            title={lang === 'fr' ? 'Activer le mode plein écran pour salle de contrôle (Touche F)' : lang === 'ar' ? 'عرض ملء الشاشة لقاعة المراقبة (زر F)' : 'Fullscreen Control Room Mode (Key F)'}
+          >
+            <Maximize2 className="w-4 h-4" />
+            <span>{t.fullscreenMode}</span>
+          </button>
+
           {/* Add Vehicle Button */}
           <button
             onClick={onAddVehicle}
@@ -475,96 +638,497 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
         </div>
       </div>
 
-      {/* 3. The Map Container (shown in split & map modes) */}
-      {(layoutMode === 'split' || layoutMode === 'map') && (
-        <div className={`px-4 lg:px-6 ${layoutMode === 'map' ? 'flex-1 mb-4' : 'h-[390px] mb-4'}`}>
-          <div className="w-full h-full relative rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-sm bg-slate-100 dark:bg-slate-900">
-            {/* Top-Left Map Floating Toolbar */}
-            <div className="absolute top-3 start-3 z-20 flex items-center gap-2">
-              {/* Fit Fleet button */}
-              <button
-                onClick={handleFitFleet}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 shadow-md transition-all cursor-pointer"
-              >
-                <Crosshair className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>
-                  {t.fitFleet} ({vehicles.length})
-                </span>
-              </button>
+      {/* 3. The Map Container (shown in split & map modes, or always when in Fullscreen Control Room mode) */}
+      {(layoutMode === 'split' || layoutMode === 'map' || isFullscreen) && (
+        <div
+          ref={fullscreenContainerRef}
+          className={
+            isFullscreen
+              ? "fixed inset-0 z-50 w-screen h-screen flex flex-col bg-slate-950 text-white overflow-hidden select-none animate-in fade-in"
+              : `px-4 lg:px-6 ${layoutMode === 'map' ? 'flex-1 mb-4' : 'h-[390px] mb-4'}`
+          }
+        >
+          <div
+            className={`w-full h-full relative overflow-hidden flex flex-col ${
+              isFullscreen
+                ? "bg-slate-950"
+                : "rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm bg-slate-100 dark:bg-slate-900"
+            }`}
+          >
+            {/* FULLSCREEN CONTROL ROOM TOP COMMAND BAR (Visible only in Fullscreen) */}
+            {isFullscreen && (
+              <div className="h-14 bg-slate-900/95 border-b border-slate-800 backdrop-blur-md px-4 flex items-center justify-between gap-3 z-30 shrink-0 text-xs">
+                {/* Left: Brand, Live Radar, & Real-time Operations Clock */}
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex items-center justify-center">
+                      <span className="w-3 h-3 rounded-full bg-emerald-500 animate-ping absolute" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 relative" />
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="font-black text-xs tracking-wider text-white uppercase flex items-center gap-1.5 font-mono">
+                        FLOTTEMAESTRO
+                        <span className="text-[10px] text-emerald-400 font-bold px-1.5 py-0.2 rounded bg-emerald-950/80 border border-emerald-800/80">
+                          {t.controlRoomTitle || 'POSTE DE COMMANDEMENT'}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
 
-              {/* Clusters Toggle Button */}
-              <button
-                onClick={() => setEnableClusters(!enableClusters)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full backdrop-blur-md border text-xs font-bold shadow-md transition-all cursor-pointer ${
-                  enableClusters
-                    ? 'bg-emerald-50/95 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                    : 'bg-white/95 dark:bg-slate-900/95 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                }`}
-                title={t.clustersTooltip}
-              >
-                <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>{t.clusters}</span>
-              </button>
+                  {/* Live Clock Display */}
+                  <div className="hidden md:flex items-center gap-2 px-3 py-1 rounded-xl bg-slate-950/70 border border-slate-800 font-mono text-[11px] text-slate-300">
+                    <Clock className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
+                    <span className="font-bold text-white tracking-widest">{controlRoomTime}</span>
+                    <span className="text-slate-500 text-[10px]">|</span>
+                    <span className="text-slate-400 text-[10px]">{controlRoomDate}</span>
+                  </div>
 
-              {/* Layer Style Switcher (Map | Satellite | Dark) */}
-              <div className="flex items-center bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-full p-0.5 border border-slate-200 dark:border-slate-800 text-xs font-bold shadow-md">
-                <button
-                  onClick={() => setMapTileStyle('standard')}
-                  className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                    mapTileStyle === 'standard' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {t.mapLayerStandard}
-                </button>
-                <button
-                  onClick={() => setMapTileStyle('satellite')}
-                  className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                    mapTileStyle === 'satellite' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {t.mapLayerSatellite}
-                </button>
-                <button
-                  onClick={() => setMapTileStyle('dark')}
-                  className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                    mapTileStyle === 'dark' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {t.mapLayerDark}
-                </button>
-              </div>
-            </div>
+                  {/* Micro KPI Capsules */}
+                  <div className="hidden xl:flex items-center gap-1.5 font-mono text-[11px]">
+                    <span className="px-2 py-0.5 rounded-lg bg-emerald-950/70 border border-emerald-800/70 text-emerald-300 font-bold flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      {movingCount} {lang === 'ar' ? 'سير' : 'En route'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-amber-950/70 border border-amber-800/70 text-amber-300 font-bold flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                      {idleCount} {lang === 'ar' ? 'تباطؤ' : 'Ralenti'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 font-bold flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+                      {stoppedCount} {lang === 'ar' ? 'توقف' : 'Arrêt'}
+                    </span>
+                  </div>
+                </div>
 
-            {/* Top-Right Floating Vehicle Inspection Badge */}
-            {activeVehicle && (
-              <div className="absolute top-3 end-3 z-20 flex items-center gap-2 p-1.5 ps-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-md text-xs">
-                <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="font-mono font-bold text-slate-900 dark:text-white">{activeVehicle.plateCode}</span>
-                <span className="text-slate-500 dark:text-slate-400 truncate max-w-[160px] hidden sm:inline">
-                  {activeVehicle.brand} {activeVehicle.model}
-                </span>
-                <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                  {activeVehicle.speedKmH} km/h
-                </span>
+                {/* Center: Fast Vehicle Locator Search */}
+                <div className="relative w-48 sm:w-64 md:w-80">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={controlRoomSearch}
+                    onChange={(e) => setControlRoomSearch(e.target.value)}
+                    placeholder={t.controlRoomSearch || (lang === 'fr' ? 'Localiser un véhicule sur le mur...' : 'بحث سريع عن مركبة...')}
+                    className="w-full bg-slate-950/80 border border-slate-800 rounded-xl ps-9 pe-8 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/80 focus:border-emerald-500/80"
+                  />
+                  {controlRoomSearch && (
+                    <button
+                      onClick={() => setControlRoomSearch('')}
+                      className="absolute end-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-                <button
-                  onClick={() => setInspectionVehicle(activeVehicle)}
-                  className="flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
-                >
-                  <span>{t.inspectVehicle}</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
+                {/* Right: Map Controls + HUD Toggle + Exit Button */}
+                <div className="flex items-center gap-2 shrink-0">
+                  {/* Map Layer Switcher */}
+                  <div className="flex items-center bg-slate-950/80 rounded-xl p-0.5 border border-slate-800 text-[11px] font-bold">
+                    <button
+                      onClick={() => setMapTileStyle('standard')}
+                      className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                        mapTileStyle === 'standard' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {t.mapLayerStandard}
+                    </button>
+                    <button
+                      onClick={() => setMapTileStyle('satellite')}
+                      className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                        mapTileStyle === 'satellite' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {t.mapLayerSatellite}
+                    </button>
+                    <button
+                      onClick={() => setMapTileStyle('dark')}
+                      className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                        mapTileStyle === 'dark' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {t.mapLayerDark}
+                    </button>
+                  </div>
+
+                  {/* Fit Fleet Button */}
+                  <button
+                    onClick={handleFitFleet}
+                    className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition-all cursor-pointer"
+                    title={t.fitFleet}
+                  >
+                    <Crosshair className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="hidden lg:inline">{t.fitFleet}</span>
+                  </button>
+
+                  {/* Clusters Toggle Button */}
+                  <button
+                    onClick={() => setEnableClusters(!enableClusters)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                      enableClusters
+                        ? 'bg-emerald-950/80 text-emerald-300 border-emerald-700'
+                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                    }`}
+                    title={t.clustersTooltip}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">{t.clusters}</span>
+                  </button>
+
+                  {/* Toggle Side Telemetry HUD */}
+                  <button
+                    onClick={() => setIsFullscreenHUDOpen(!isFullscreenHUDOpen)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                      isFullscreenHUDOpen
+                        ? 'bg-slate-800 text-emerald-300 border-slate-700'
+                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                    }`}
+                    title={t.controlRoomToggleHUD || 'Afficher/Masquer le volet télématique'}
+                  >
+                    {isFullscreenHUDOpen ? (
+                      <PanelRightClose className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <PanelRightOpen className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden xl:inline">HUD</span>
+                  </button>
+
+                  {/* Exit Fullscreen Button */}
+                  <button
+                    onClick={exitFullscreen}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-xs shadow-md shadow-rose-950/50 border border-rose-400/40 transition-all hover:scale-105 active:scale-95 cursor-pointer"
+                    title={lang === 'fr' ? 'Quitter le mode plein écran (Touche Échap)' : 'إنهاء الشاشة الكاملة (ESC)'}
+                  >
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>{lang === 'fr' ? 'Quitter (Échap)' : lang === 'ar' ? 'خروج (ESC)' : 'Exit (ESC)'}</span>
+                  </button>
+                </div>
               </div>
             )}
 
-            {/* Leaflet Map DOM Element */}
-            <div ref={mapContainerRef} className="w-full h-full" />
+            {/* Map Canvas and Floating Overlays Area */}
+            <div className="relative flex-1 w-full h-full overflow-hidden">
+              {/* NORMAL VIEW FLOATING OVERLAYS (When NOT in Fullscreen) */}
+              {!isFullscreen && (
+                <>
+                  {/* Top-Left Map Floating Toolbar */}
+                  <div className="absolute top-3 start-3 z-20 flex items-center gap-2">
+                    {/* Control Room Fullscreen Button */}
+                    <button
+                      onClick={toggleFullscreen}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-600 dark:hover:text-emerald-400 shadow-md transition-all cursor-pointer"
+                      title={lang === 'fr' ? 'Mode Plein Écran / Mur Vidéo Salle de Contrôle (Touche F)' : lang === 'ar' ? 'عرض ملء الشاشة لقاعة المراقبة (F)' : 'Control Room Fullscreen Wall (F)'}
+                    >
+                      <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="hidden md:inline">{lang === 'fr' ? 'Salle de Contrôle' : lang === 'ar' ? 'قاعة المراقبة' : 'Control Room'}</span>
+                    </button>
+
+                    {/* Fit Fleet button */}
+                    <button
+                      onClick={handleFitFleet}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 shadow-md transition-all cursor-pointer"
+                    >
+                      <Crosshair className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        {t.fitFleet} ({vehicles.length})
+                      </span>
+                    </button>
+
+                    {/* Clusters Toggle Button */}
+                    <button
+                      onClick={() => setEnableClusters(!enableClusters)}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full backdrop-blur-md border text-xs font-bold shadow-md transition-all cursor-pointer ${
+                        enableClusters
+                          ? 'bg-emerald-50/95 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                          : 'bg-white/95 dark:bg-slate-900/95 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                      }`}
+                      title={t.clustersTooltip}
+                    >
+                      <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>{t.clusters}</span>
+                    </button>
+
+                    {/* Layer Style Switcher (Map | Satellite | Dark) */}
+                    <div className="flex items-center bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-full p-0.5 border border-slate-200 dark:border-slate-800 text-xs font-bold shadow-md">
+                      <button
+                        onClick={() => setMapTileStyle('standard')}
+                        className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                          mapTileStyle === 'standard' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {t.mapLayerStandard}
+                      </button>
+                      <button
+                        onClick={() => setMapTileStyle('satellite')}
+                        className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                          mapTileStyle === 'satellite' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {t.mapLayerSatellite}
+                      </button>
+                      <button
+                        onClick={() => setMapTileStyle('dark')}
+                        className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                          mapTileStyle === 'dark' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {t.mapLayerDark}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Top-Right Floating Vehicle Inspection Badge */}
+                  {activeVehicle && (
+                    <div className="absolute top-3 end-3 z-20 flex items-center gap-2 p-1.5 ps-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-md text-xs">
+                      <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">{activeVehicle.plateCode}</span>
+                      <span className="text-slate-500 dark:text-slate-400 truncate max-w-[160px] hidden sm:inline">
+                        {activeVehicle.brand} {activeVehicle.model}
+                      </span>
+                      <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                        {activeVehicle.speedKmH} km/h
+                      </span>
+
+                      <button
+                        onClick={() => setInspectionVehicle(activeVehicle)}
+                        className="flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                      >
+                        <span>{t.inspectVehicle}</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* FULLSCREEN CONTROL ROOM FLOATING HUD DRAWER (Right Side) */}
+              {isFullscreen && isFullscreenHUDOpen && (
+                <div className="absolute top-3 end-3 bottom-3 w-80 sm:w-96 bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-3xl p-3.5 shadow-2xl flex flex-col gap-3 text-white z-20 overflow-hidden animate-in slide-in-from-right duration-300">
+                  {/* HUD Header */}
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-800 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <div className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                      <span className="font-bold text-xs tracking-wider uppercase font-mono text-emerald-400">
+                        {lang === 'ar' ? 'وحدات الأسطول الحية' : 'FLOTTE OPÉRATIONNELLE'}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        ({controlRoomVehicles.length})
+                      </span>
+                    </div>
+
+                    <button
+                      onClick={() => setIsFullscreenHUDOpen(false)}
+                      className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                      title="Masquer le volet"
+                    >
+                      <PanelRightClose className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Scrollable Vehicle Cards Feed */}
+                  <div className="flex-1 overflow-y-auto space-y-2 pe-1">
+                    {controlRoomVehicles.map((v) => {
+                      const isSelected = v.id === selectedVehicleId;
+                      const isMoving = v.status === 'active' && v.speedKmH > 5;
+                      const isIdle = v.status === 'idle' || (v.ignition && v.speedKmH <= 5);
+                      const isStopped = v.status === 'stopped' || (!v.ignition && v.status !== 'offline');
+
+                      return (
+                        <div
+                          key={v.id}
+                          onClick={() => handleFlyToVehicle(v)}
+                          className={`p-2.5 rounded-2xl border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-emerald-950/50 border-emerald-500 shadow-md ring-1 ring-emerald-500/50'
+                              : 'bg-slate-950/60 hover:bg-slate-800/60 border-slate-800/80 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`w-2.5 h-2.5 rounded-full ${
+                                  isMoving
+                                    ? 'bg-emerald-500 animate-pulse'
+                                    : isIdle
+                                    ? 'bg-amber-400'
+                                    : isStopped
+                                    ? 'bg-slate-500'
+                                    : 'bg-rose-500'
+                                }`}
+                              />
+                              <span className="font-mono font-bold text-xs text-white">
+                                {v.plate}
+                              </span>
+                              <span className="text-[11px] text-slate-400 truncate max-w-[120px]">
+                                {v.brand} {v.model}
+                              </span>
+                            </div>
+
+                            <span
+                              className={`font-mono text-xs font-bold ${
+                                isMoving ? 'text-emerald-400' : 'text-slate-400'
+                              }`}
+                            >
+                              {v.speedKmH} km/h
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-800/80 text-[10px] text-slate-400 font-mono">
+                            <span className="truncate max-w-[140px]">
+                              👤 {v.assignedDriver?.name || 'Non assigné'}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-amber-400 flex items-center gap-0.5">
+                                <Fuel className="w-3 h-3" />
+                                {v.fuelLevelPct}%
+                              </span>
+                              <span className="text-blue-400 flex items-center gap-0.5">
+                                <Battery className="w-3 h-3" />
+                                {v.batteryVoltage}V
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Quick Action Icons */}
+                          <div className="flex items-center justify-end gap-1.5 mt-2 pt-1 border-t border-slate-800/40">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleFlyToVehicle(v);
+                              }}
+                              className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 text-[10px] font-semibold flex items-center gap-1 transition-colors"
+                              title="Centrer la caméra sur ce véhicule"
+                            >
+                              <Crosshair className="w-3 h-3" />
+                              <span>Centrer</span>
+                            </button>
+
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleImmobilizer(v.id);
+                              }}
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                                v.immobilizerActive
+                                  ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                              }`}
+                              title="Activer/Désactiver la coupure moteur à distance"
+                            >
+                              {v.immobilizerActive ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                              <span>{v.immobilizerActive ? 'Coupé' : 'Actif'}</span>
+                            </button>
+
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setInspectionVehicle(v);
+                              }}
+                              className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-semibold flex items-center gap-1 transition-colors"
+                              title="Fiche technique & diagnostic OBD"
+                            >
+                              <Eye className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* FULLSCREEN CONTROL ROOM ACTIVE VEHICLE TELEMETRY CARD (Bottom Left) */}
+              {isFullscreen && activeVehicle && (
+                <div className="absolute bottom-4 start-4 z-20 w-80 sm:w-96 bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-3xl p-4 shadow-2xl text-white space-y-3 animate-in fade-in slide-in-from-bottom duration-300">
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold">
+                        <Truck className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-sm text-white">{activeVehicle.plate}</span>
+                          <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            CAN-BUS
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {activeVehicle.brand} {activeVehicle.model} ({activeVehicle.department})
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-end">
+                      <div className="font-mono font-black text-lg text-emerald-400 leading-none">
+                        {activeVehicle.speedKmH} <span className="text-xs font-normal text-slate-400">km/h</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                        {activeVehicle.ignition ? 'Moteur ON' : 'Contact OFF'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Quick telemetry stats grid */}
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs font-mono">
+                    <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800/80">
+                      <span className="text-[10px] text-slate-400 block uppercase">Carburant</span>
+                      <span className="font-bold text-amber-400 text-sm mt-0.5 block">{activeVehicle.fuelLevelPct}%</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800/80">
+                      <span className="text-[10px] text-slate-400 block uppercase">Batterie</span>
+                      <span className="font-bold text-blue-400 text-sm mt-0.5 block">{activeVehicle.batteryVoltage}V</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800/80">
+                      <span className="text-[10px] text-slate-400 block uppercase">Distance J</span>
+                      <span className="font-bold text-white text-sm mt-0.5 block">{activeVehicle.todayDistanceKm} km</span>
+                    </div>
+                  </div>
+
+                  {/* Location & Driver */}
+                  <div className="text-xs text-slate-300 space-y-1">
+                    <div className="flex items-center gap-1.5 text-slate-400 text-[11px] truncate">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="truncate">{activeVehicle.currentLocationName}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800">
+                      <span>👤 {activeVehicle.assignedDriver?.name}</span>
+                      <span className="font-mono text-slate-500">{activeVehicle.assignedDriver?.phone}</span>
+                    </div>
+                  </div>
+
+                  {/* Quick Action Footer in HUD */}
+                  <div className="flex items-center justify-between pt-1 gap-2">
+                    <button
+                      onClick={() => onToggleImmobilizer(activeVehicle.id)}
+                      className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                        activeVehicle.immobilizerActive
+                          ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-md'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                      }`}
+                    >
+                      {activeVehicle.immobilizerActive ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                      <span>{activeVehicle.immobilizerActive ? 'Coupure Active' : 'Couper Moteur'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => setInspectionVehicle(activeVehicle)}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors shadow-sm"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Détails</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Leaflet Map DOM Element */}
+              <div ref={mapContainerRef} className="w-full h-full" />
+            </div>
           </div>
         </div>
       )}
 
-      {/* 4. Split Table Below the Map (shown in split & table modes) */}
-      {(layoutMode === 'split' || layoutMode === 'table') && (
+      {/* 4. Split Table Below the Map (shown in split & table modes, hidden in fullscreen) */}
+      {(layoutMode === 'split' || layoutMode === 'table') && !isFullscreen && (
         <div className="px-4 lg:px-6 pb-8 space-y-3">
           {/* Table Filters & Search Bar Row */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 flex flex-col md:flex-row items-center justify-between gap-3 shadow-2xs">

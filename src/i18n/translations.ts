@@ -32,6 +32,12 @@ export const translations = {
     splitMapTable: 'Split Map & Table',
     fullDataTable: 'Full Data Table',
     mapOnly: 'Map Only',
+    fullscreenMode: 'Control Room Fullscreen',
+    exitFullscreen: 'Exit Fullscreen',
+    controlRoomTitle: 'CONTROL ROOM • FLEET WALL',
+    controlRoomLiveClock: 'LIVE MONITORING',
+    controlRoomToggleHUD: 'Toggle Telematics HUD',
+    controlRoomSearch: 'Locate vehicle on wall...',
     addVehicle: '+ Add Vehicle',
     
     // KPI Cards
@@ -196,6 +202,12 @@ export const translations = {
     splitMapTable: 'Carte & Tableau Partagé',
     fullDataTable: 'Tableau Complet',
     mapOnly: 'Carte Seule',
+    fullscreenMode: 'Plein Écran (Salle de Contrôle)',
+    exitFullscreen: 'Quitter le Plein Écran',
+    controlRoomTitle: 'SALLE DE CONTRÔLE • POSTE DE COMMANDEMENT',
+    controlRoomLiveClock: 'SUPERVISION OPÉRATIONNELLE',
+    controlRoomToggleHUD: 'Afficher/Masquer le panneau HUD',
+    controlRoomSearch: 'Localiser un véhicule sur le mur...',
     addVehicle: '+ Ajouter Véhicule',
     
     // KPI Cards
@@ -360,6 +372,12 @@ export const translations = {
     splitMapTable: 'خريطة وجدول مدمج',
     fullDataTable: 'جدول البيانات الكامل',
     mapOnly: 'الخريطة فقط',
+    fullscreenMode: 'شاشة كاملة (قاعة المراقبة)',
+    exitFullscreen: 'إنهاء الشاشة الكاملة',
+    controlRoomTitle: 'قاعة المراقبة والتحكم • غرفة العمليات المركزية',
+    controlRoomLiveClock: 'متابعة العمليات الميدانية',
+    controlRoomToggleHUD: 'إظهار/إخفاء لوحة المتابعة الجانبية',
+    controlRoomSearch: 'تحديد موقع مركبة على الشاشة...',
     addVehicle: '+ إضافة مركبة',
     
     // KPI Cards
