@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, Mail, ShieldCheck, ArrowRight, X, Building2, KeyRound } from 'lucide-react';
 import { Language } from '../../i18n/translations';
+import { FlotteMaestroLogo } from '../Common/FlotteMaestroLogo';
 
 interface LoginPreviewModalProps {
   onClose: () => void;
@@ -24,12 +25,7 @@ export const LoginPreviewModal: React.FC<LoginPreviewModalProps> = ({ onClose, o
 
         {/* Brand Banner */}
         <div className="p-8 pb-6 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 flex flex-col items-center text-center">
-          <div className="w-12 h-12 rounded-2xl bg-slate-950 flex items-center justify-center shadow-md mb-3 border border-slate-800">
-            <svg className="w-7 h-7 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 2a7 7 0 00-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 00-7-7z" />
-              <circle cx="12" cy="9" r="2.5" fill="currentColor" />
-            </svg>
-          </div>
+          <FlotteMaestroLogo size={52} className="rounded-2xl shadow-lg mb-3" />
 
           <div className="flex items-center tracking-tight text-xl">
             <span className="font-extrabold text-slate-950 dark:text-white italic">FLOTTE</span>

@@ -73,6 +73,7 @@ export const translations = {
     navPredictiveMaintenance: 'Predictive Maintena...',
     
     tenancyGovernance: 'TENANCY & GOVERNANCE',
+    navDriverManagement: 'Driver Management',
     navOrganizationProfile: 'Organization Profile',
     navUsersPermissions: 'Users & Permissions',
     
@@ -155,6 +156,7 @@ export const translations = {
     alertOffHours: 'Unauthorized Hours',
     alertProlongedStop: 'Excessive Idling',
     alertGeofenceExit: 'Geofence Exit',
+    alertMaintenanceDue: 'Odometer Maintenance Due',
     reportsTitle: 'Reports & Analytics',
     reportsSubtitle: 'Trip logs, fuel analytics and fleet efficiency',
     exportPdf: 'Export PDF',
@@ -243,6 +245,7 @@ export const translations = {
     navPredictiveMaintenance: 'Maintenance Prédictive',
     
     tenancyGovernance: 'ORGANISATION & GOUVERNANCE',
+    navDriverManagement: 'Gestion des Chauffeurs',
     navOrganizationProfile: 'Profil Entreprise',
     navUsersPermissions: 'Utilisateurs & Droits',
     
@@ -325,6 +328,7 @@ export const translations = {
     alertOffHours: 'Horaires non autorisés',
     alertProlongedStop: 'Arrêt prolongé',
     alertGeofenceExit: 'Sortie de Zone',
+    alertMaintenanceDue: 'Échéance Entretien Odomètre',
     reportsTitle: 'Rapports & Statistiques',
     reportsSubtitle: 'Consommations, trajets et infractions',
     exportPdf: 'Exporter PDF',
@@ -413,6 +417,7 @@ export const translations = {
     navPredictiveMaintenance: 'الصيانة الاستباقية (OBD-II)',
     
     tenancyGovernance: 'المؤسسة والحوكمة',
+    navDriverManagement: 'إدارة السائقين والأداء',
     navOrganizationProfile: 'ملف المؤسسة',
     navUsersPermissions: 'المستخدمون والصلاحيات',
     
@@ -495,6 +500,7 @@ export const translations = {
     alertOffHours: 'خارج أوقات العمل',
     alertProlongedStop: 'توقف مطول مع تشغيل المحرك',
     alertGeofenceExit: 'خروج من النطاق',
+    alertMaintenanceDue: 'استحقاق صيانة بالعداد',
     reportsTitle: 'التقارير والمؤشرات',
     reportsSubtitle: 'تحليل الاستهلاك والمسافات',
     exportPdf: 'تصدير PDF',

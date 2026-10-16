@@ -12,11 +12,13 @@ import {
   Wrench, 
   Building2, 
   Users, 
+  UserCheck,
   BookOpen,
   PanelLeftClose
 } from 'lucide-react';
 import { ActiveSidebarTab } from '../types/fleet';
 import { Language, translations } from '../i18n/translations';
+import { FlotteMaestroLogo } from './Common/FlotteMaestroLogo';
 
 interface SidebarProps {
   activeTab: ActiveSidebarTab;
@@ -57,12 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Mini Brand Banner */}
         <div className="flex items-center justify-between p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/80">
           <div className="flex items-center gap-2 overflow-hidden">
-            <div className="w-7 h-7 rounded-lg bg-slate-950 flex items-center justify-center shrink-0 border border-slate-800">
-              <svg className="w-4 h-4 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 2a7 7 0 00-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 00-7-7z" />
-                <circle cx="12" cy="9" r="2.5" fill="currentColor" />
-              </svg>
-            </div>
+            <FlotteMaestroLogo size={28} className="rounded-lg shadow-xs" />
             {!isCollapsed && (
               <div className="flex flex-col truncate">
                 <span className="font-extrabold text-xs text-slate-900 dark:text-white tracking-tight leading-none uppercase">
@@ -250,6 +247,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
 
           <nav className="space-y-0.5">
+            {/* Driver Management */}
+            <button
+              onClick={() => onTabChange('drivers')}
+              className={getButtonClass('drivers')}
+            >
+              <div className="flex items-center gap-2.5">
+                <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                {!isCollapsed && <span>{t.navDriverManagement || 'Gestion des Chauffeurs'}</span>}
+              </div>
+              {!isCollapsed && (
+                <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                  DRV
+                </span>
+              )}
+            </button>
+
             {/* Organization Profile */}
             <button
               onClick={() => onTabChange('organization')}

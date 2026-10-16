@@ -433,7 +433,37 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
 
       markersLayerRef.current?.addLayer(marker);
     });
-  }, [vehicles, selectedVehicleId, enableClusters, simulationTick]);
+
+    // 3. Draw Geofence Perimeters on Map
+    geofences.forEach((zone) => {
+      const isRestricted = zone.type === 'restricted';
+      const isDepot = zone.type === 'depot';
+      const zoneColor = zone.color || (isRestricted ? '#ef4444' : isDepot ? '#2563eb' : '#059669');
+
+      if (zone.shapeType === 'circle' && zone.center && zone.radiusMeters) {
+        const circle = L.circle(zone.center, {
+          radius: zone.radiusMeters,
+          color: zoneColor,
+          weight: 2,
+          fillColor: zoneColor,
+          fillOpacity: 0.12,
+          dashArray: isRestricted ? '5, 5' : undefined,
+        });
+        circle.bindTooltip(`<b>${zone.name}</b><br/><span style="font-size:10px">${zone.assignedVehicleIds?.length || 0} véhicules affectés</span>`, { sticky: true });
+        markersLayerRef.current?.addLayer(circle);
+      } else if (zone.coordinates && zone.coordinates.length >= 3) {
+        const poly = L.polygon(zone.coordinates, {
+          color: zoneColor,
+          weight: 2,
+          fillColor: zoneColor,
+          fillOpacity: 0.12,
+          dashArray: isRestricted ? '5, 5' : undefined,
+        });
+        poly.bindTooltip(`<b>${zone.name}</b><br/><span style="font-size:10px">${zone.assignedVehicleIds?.length || 0} véhicules affectés</span>`, { sticky: true });
+        markersLayerRef.current?.addLayer(poly);
+      }
+    });
+  }, [vehicles, geofences, selectedVehicleId, enableClusters, simulationTick]);
 
   // Fit all vehicles in view
   const handleFitFleet = () => {

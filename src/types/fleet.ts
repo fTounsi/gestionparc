@@ -69,7 +69,7 @@ export interface Tracker {
   firmwareVersion: string;
 }
 
-export type AlertType = 'overspeed' | 'geofence_exit' | 'geofence_entry' | 'off_hours' | 'prolonged_stop' | 'power_cut' | 'immobilizer_engaged';
+export type AlertType = 'overspeed' | 'geofence_exit' | 'geofence_entry' | 'off_hours' | 'prolonged_stop' | 'power_cut' | 'immobilizer_engaged' | 'maintenance_due' | 'rse_fatigue';
 export type AlertSeverity = 'critical' | 'warning' | 'info';
 
 export interface AlertNotification {
@@ -90,6 +90,8 @@ export interface AlertNotification {
   threshold?: string;
 }
 
+export type GeofenceRuleType = 'must_stay_inside' | 'forbidden_to_enter' | 'monitored_all';
+
 export interface GeofenceZone {
   id: string;
   name: string;
@@ -99,6 +101,17 @@ export interface GeofenceZone {
   coordinates: [number, number][]; // [lat, lng] array
   description: string;
   descriptionAr: string;
+  center?: [number, number]; // [lat, lng]
+  radiusMeters?: number; // For circle geofences
+  shapeType?: 'circle' | 'polygon';
+  speedLimitKmH?: number;
+  assignedVehicleIds?: string[]; // IDs of vehicles affected by this geofence
+  ruleType?: GeofenceRuleType; // 'must_stay_inside' (cannot leave) | 'forbidden_to_enter' (no-go zone) | 'monitored_all'
+  notifyOnExit?: boolean;
+  notifyOnEntry?: boolean;
+  notifyOnSpeeding?: boolean;
+  active?: boolean;
+  city?: string;
 }
 
 export interface TripPoint {
@@ -124,6 +137,42 @@ export interface TripHistory {
   points: TripPoint[];
 }
 
+export interface Driver {
+  id: string;
+  name: string;
+  cin: string;
+  phone: string;
+  licenseNumber: string;
+  licenseCategory: string; // e.g. "B, C, EC"
+  licenseExpiry: string; // "2027-11-15"
+  medicalCheckupDate: string; // "2026-08-20"
+  status: 'driving' | 'rest' | 'on_break' | 'off_duty';
+  department: string;
+  assignedVehicleId?: string; // vehicle id currently bound to
+  avatar?: string;
+  
+  // Performance metrics
+  ecoScore: number; // 0 - 100
+  safetyScore: number; // 0 - 100
+  fuelEfficiencyL100km: number; // e.g. 26.4 L/100km
+  harshBrakingCount: number; // count in last 30 days
+  rapidAccelCount: number;
+  speedingIncidentsCount: number;
+  totalDistanceKm: number;
+  ranking: number; // Fleet safety ranking e.g. 1st, 2nd, etc.
+  
+  // Hours of operation (temps de travail et conduite)
+  drivingHoursTodayMinutes: number; // e.g. 275 mins (4h 35m)
+  maxDailyHoursMinutes: number; // 540 mins (9h legal max)
+  weeklyDrivingHoursMinutes: number; // e.g. 1920 mins (32h / 44h max)
+  maxWeeklyHoursMinutes: number; // 2640 mins (44h)
+  currentShiftStartedAt: string; // "07:30"
+  continuousDrivingMinutes: number; // continuous without 45min break (e.g. 180 min)
+  restHoursTodayMinutes: number; // e.g. 60 mins break today
+  nightDrivingMinutes: number; // driving between 22h-06h
+  complianceStatus: 'compliant' | 'break_needed' | 'exceeded';
+}
+
 export type ActiveSidebarTab = 
   | 'dashboard'
   | 'map' 
@@ -135,6 +184,7 @@ export type ActiveSidebarTab =
   | 'fuel' 
   | 'eta' 
   | 'maintenance' 
+  | 'drivers'
   | 'organization' 
   | 'users' 
   | 'docs';

@@ -12,7 +12,8 @@ import {
   Radio, 
   Car, 
   Lock,
-  ArrowRight
+  ArrowRight,
+  UserCheck
 } from 'lucide-react';
 import { Language } from '../../i18n/translations';
 import { ActiveSidebarTab } from '../../types/fleet';
@@ -22,6 +23,7 @@ interface ClientDemoModalProps {
   onClose: () => void;
   lang: Language;
   onRunScenario: (scenarioId: string) => void;
+  onOpenSimulator?: () => void;
 }
 
 export const ClientDemoModal: React.FC<ClientDemoModalProps> = ({
@@ -29,6 +31,7 @@ export const ClientDemoModal: React.FC<ClientDemoModalProps> = ({
   onClose,
   lang,
   onRunScenario,
+  onOpenSimulator,
 }) => {
   if (!isOpen) return null;
 
@@ -87,6 +90,17 @@ export const ClientDemoModal: React.FC<ClientDemoModalProps> = ({
       color: 'text-amber-400 bg-amber-500/10 border-amber-500/30 hover:border-amber-500',
       badgeFr: 'Maintenance OBD-II',
       badgeAr: 'صيانة استباقية'
+    },
+    {
+      id: 'driver_management_demo',
+      titleFr: 'Scénario 6 : Gestion des Chauffeurs, RSE & Éco-Conduite',
+      titleAr: 'سيناريو 6: إدارة السائقين، مراقبة ساعات العمل وتصنيف السلامة',
+      descFr: 'Affiche la feuille de service des chauffeurs, les heures de volant (plafond 9h), la gestion des affectations de véhicules et le palmarès sécurité.',
+      descAr: 'عرض سجل أداء السائقين، ساعات القيادة القانونية، تخصيص الشاحنات ولوحة شرف القيادة الاقتصادية.',
+      icon: UserCheck,
+      color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30 hover:border-emerald-500',
+      badgeFr: 'Chauffeurs & RSE',
+      badgeAr: 'إدارة السائقين'
     }
   ];
 
@@ -156,6 +170,27 @@ export const ClientDemoModal: React.FC<ClientDemoModalProps> = ({
             );
           })}
         </div>
+
+        {/* Switch to Full Interactive Simulator */}
+        {onOpenSimulator && (
+          <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+            <div className="flex items-center gap-2">
+              <Radio className="w-4 h-4 text-emerald-500 animate-pulse" />
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                {lang === 'ar' ? 'هل تريد تخصيص الحزم وتعديل السرعة والعداد يدوياً؟' : 'Banc d\'essais avancé : injecter des vitesses, carburant et odomètre personnalisés ?'}
+              </span>
+            </div>
+            <button
+              onClick={() => {
+                onClose();
+                onOpenSimulator();
+              }}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs cursor-pointer transition-colors"
+            >
+              {lang === 'ar' ? 'فتح المحاكي الشامل' : 'Banc d\'Essais Complet'}
+            </button>
+          </div>
+        )}
 
         {/* Presenter Tip on Background Notifications */}
         <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/40 flex items-center gap-2.5 text-xs text-indigo-900 dark:text-indigo-200">

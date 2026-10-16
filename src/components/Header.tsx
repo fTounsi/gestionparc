@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { User, TopNavMode } from '../types/fleet';
 import { Language, translations } from '../i18n/translations';
+import { FlotteMaestroLogo } from './Common/FlotteMaestroLogo';
 
 interface HeaderProps {
   topNavMode: TopNavMode;
@@ -83,11 +84,8 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Logo Badge & Brand Name */}
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-slate-950 flex items-center justify-center shadow-sm relative group cursor-pointer border border-slate-800">
-              <svg className="w-5 h-5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 2a7 7 0 00-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 00-7-7z" />
-                <circle cx="12" cy="9" r="2.5" fill="currentColor" />
-              </svg>
+            <div className="relative group cursor-pointer">
+              <FlotteMaestroLogo size={36} className="shadow-sm rounded-xl" />
               <div className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse ring-2 ring-white dark:ring-slate-900" />
             </div>
 

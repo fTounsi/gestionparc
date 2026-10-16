@@ -5,7 +5,8 @@ import {
   mockTrackers, 
   mockGeofences, 
   mockAlerts, 
-  mockTripReplay 
+  mockTripReplay,
+  mockDrivers
 } from './data/initialData';
 import { 
   Vehicle, 
@@ -14,6 +15,7 @@ import {
   GeofenceZone, 
   TripHistory, 
   User, 
+  Driver,
   ActiveSidebarTab,
   TopNavMode
 } from './types/fleet';
@@ -38,6 +40,7 @@ import { LiveEtaSharingView } from './components/Eta/LiveEtaSharingView';
 import { PredictiveMaintenanceView } from './components/Maintenance/PredictiveMaintenanceView';
 import { UsersPermissionsView } from './components/Governance/UsersPermissionsView';
 import { OrganizationProfileView } from './components/Governance/OrganizationProfileView';
+import { DriverManagementView } from './components/Drivers/DriverManagementView';
 import { ClientDemoModal } from './components/Demo/ClientDemoModal';
 import { Sparkles, BellRing, X } from 'lucide-react';
 
@@ -49,6 +52,7 @@ export default function App() {
   const [trackers, setTrackers] = useState<Tracker[]>(mockTrackers);
   const [geofences, setGeofences] = useState<GeofenceZone[]>(mockGeofences);
   const [alerts, setAlerts] = useState<AlertNotification[]>(mockAlerts);
+  const [drivers, setDrivers] = useState<Driver[]>(mockDrivers);
   
   // Navigation State
   const [topNavMode, setTopNavMode] = useState<TopNavMode>('portal');
@@ -191,6 +195,56 @@ export default function App() {
     if (newAlert.severity === 'critical') {
       triggerBrowserNotification(newAlert);
     }
+  };
+
+  // Driver Assignment and Management Handlers
+  const handleAssignDriver = (driverId: string, vehicleId?: string) => {
+    const targetDriver = drivers.find((d) => d.id === driverId);
+    if (!targetDriver) return;
+
+    // 1. Update drivers collection
+    setDrivers((prev) =>
+      prev.map((d) => {
+        if (d.id === driverId) {
+          return { ...d, assignedVehicleId: vehicleId };
+        }
+        if (vehicleId && d.assignedVehicleId === vehicleId) {
+          return { ...d, assignedVehicleId: undefined };
+        }
+        return d;
+      })
+    );
+
+    // 2. Update vehicles collection
+    setVehicles((prev) =>
+      prev.map((v) => {
+        if (v.id === vehicleId) {
+          return {
+            ...v,
+            assignedDriver: {
+              name: targetDriver.name,
+              cin: targetDriver.cin,
+              phone: targetDriver.phone,
+            },
+          };
+        }
+        if (v.assignedDriver?.cin === targetDriver.cin) {
+          return {
+            ...v,
+            assignedDriver: undefined,
+          };
+        }
+        return v;
+      })
+    );
+  };
+
+  const handleAddDriver = (newDriver: Driver) => {
+    setDrivers((prev) => [newDriver, ...prev]);
+  };
+
+  const handleUpdateDriver = (updatedDriver: Driver) => {
+    setDrivers((prev) => prev.map((d) => (d.id === updatedDriver.id ? updatedDriver : d)));
   };
 
   // Trigger test critical alert with notification
@@ -445,6 +499,9 @@ export default function App() {
     } else if (scenarioId === 'obd_dtc_scan') {
       setTopNavMode('portal');
       setActiveSidebarTab('maintenance');
+    } else if (scenarioId === 'driver_management_demo') {
+      setTopNavMode('portal');
+      setActiveSidebarTab('drivers');
     }
   };
 
@@ -528,7 +585,16 @@ export default function App() {
           <div className="flex-1 overflow-y-auto">
             <TelematicsSimulator
               vehicles={vehicles}
+              geofences={geofences}
               onInjectPacket={handleSimulatorPacket}
+              onTriggerAlert={(alert) => pushNewAlert(alert)}
+              onUpdateVehicle={(vehId, patch) => {
+                setVehicles((prev) => prev.map((v) => v.id === vehId ? { ...v, ...patch } : v));
+              }}
+              onNavigateTab={(tab) => {
+                setTopNavMode('portal');
+                setActiveSidebarTab(tab);
+              }}
               lang={lang}
             />
           </div>
@@ -620,27 +686,56 @@ export default function App() {
                   />
                 </div>
               ) : activeSidebarTab === 'geofences' ? (
-                <div className="flex-1 overflow-y-auto p-4 lg:p-6">
+                <div className="flex-1 overflow-y-auto">
                   <GeofencesView
                     geofences={geofences}
                     vehicles={vehicles}
                     lang={lang}
-                    onAddGeofence={(newZone) => setGeofences((prev) => [...prev, newZone])}
+                    onAddGeofence={(newZone) => setGeofences((prev) => [newZone, ...prev])}
+                    onUpdateGeofence={(updatedZone) => setGeofences((prev) => prev.map((z) => z.id === updatedZone.id ? updatedZone : z))}
                     onDeleteGeofence={(id) => setGeofences((prev) => prev.filter((z) => z.id !== id))}
-                    onSimulateViolation={(zoneName, plate) => {
+                    onViewOnMap={(zoneId, vehId) => {
+                      if (vehId) setSelectedVehicleId(vehId);
+                      setActiveSidebarTab('map');
+                    }}
+                    onSimulateViolation={(zoneName, plate, reason) => {
+                      const breachedVeh = vehicles.find((v) => v.plate === plate);
+                      const isEntry = reason === 'entry';
+                      const isSpeeding = reason === 'speeding';
+                      const title = isEntry 
+                        ? `Alerte Zone Interdite : ${zoneName}`
+                        : isSpeeding
+                        ? `Excès de Vitesse en Zone : ${zoneName}`
+                        : `Sortie de Périmètre Non Autorisée : ${zoneName}`;
+                      const titleAr = isEntry
+                        ? `إنذار منطقة محظورة: ${zoneName}`
+                        : isSpeeding
+                        ? `تجاوز السرعة داخل النطاق: ${zoneName}`
+                        : `خروج غير مصرح به من النطاق: ${zoneName}`;
+                      const message = isEntry
+                        ? `Le véhicule ${plate} a pénétré dans une zone d'exclusion non autorisée.`
+                        : isSpeeding
+                        ? `Le véhicule ${plate} dépasse la vitesse sectorielle autorisée (88 km/h > seuil).`
+                        : `Le véhicule assigné ${plate} a franchi la limite extérieure du périmètre surveillé.`;
+                      const messageAr = isEntry
+                        ? `المركبة ${plate} دخلت إلى منطقة محظورة بدون تصريح.`
+                        : isSpeeding
+                        ? `المركبة ${plate} تجاوزت السرعة المحددة داخل هذا النطاق.`
+                        : `المركبة المخصصة ${plate} تجاوزت حدود النطاق الجغرافي الخارجي.`;
+                      
                       const breachAlert: AlertNotification = {
                         id: `alt-geo-${Date.now()}`,
-                        type: 'geofence_exit',
+                        type: isEntry ? 'geofence_entry' : 'geofence_exit',
                         severity: 'critical',
-                        vehicleId: vehicles.find((v) => v.plate === plate)?.id || 'veh-1',
+                        vehicleId: breachedVeh?.id || 'veh-1',
                         vehiclePlate: plate,
-                        title: `Sortie non autorisée : ${zoneName}`,
-                        titleAr: `خروج غير مصرح به من: ${zoneName}`,
-                        message: `Le véhicule ${plate} a franchi la limite du périmètre surveillé.`,
-                        messageAr: `تجاوزت المركبة ${plate} الحدود المعتمدة للنطاق الجغرافي.`,
+                        title,
+                        titleAr,
+                        message,
+                        messageAr,
                         timestamp: "À l'instant",
-                        latitude: 33.6450,
-                        longitude: -7.4920,
+                        latitude: breachedVeh?.latitude || 33.5950,
+                        longitude: breachedVeh?.longitude || -7.6180,
                         acknowledged: false,
                       };
                       pushNewAlert(breachAlert);
@@ -712,8 +807,18 @@ export default function App() {
                   <PredictiveMaintenanceView
                     vehicles={vehicles}
                     lang={lang}
+                    onTriggerAlert={(alert) => pushNewAlert(alert)}
                   />
                 </div>
+              ) : activeSidebarTab === 'drivers' ? (
+                <DriverManagementView
+                  drivers={drivers}
+                  vehicles={vehicles}
+                  lang={lang}
+                  onAssignDriver={handleAssignDriver}
+                  onAddDriver={handleAddDriver}
+                  onUpdateDriver={handleUpdateDriver}
+                />
               ) : activeSidebarTab === 'organization' ? (
                 <div className="flex-1 overflow-y-auto p-4 lg:p-6">
                   <OrganizationProfileView lang={lang} />
@@ -756,6 +861,7 @@ export default function App() {
         onClose={() => setIsDemoModalOpen(false)}
         lang={lang}
         onRunScenario={handleRunDemoScenario}
+        onOpenSimulator={() => setTopNavMode('simulator')}
       />
 
       {/* Add Vehicle Modal */}

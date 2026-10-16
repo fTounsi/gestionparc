@@ -16,7 +16,8 @@ import {
   PowerOff,
   BellRing,
   Volume2,
-  Sparkles
+  Sparkles,
+  Wrench
 } from 'lucide-react';
 import { AlertNotification, GeofenceZone, UserRole } from '../../types/fleet';
 import { translations, Language } from '../../i18n/translations';
@@ -67,6 +68,7 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
       case 'off_hours': return <Clock className="w-4 h-4 text-amber-400" />;
       case 'prolonged_stop': return <AlertTriangle className="w-4 h-4 text-amber-400" />;
       case 'power_cut': return <PowerOff className="w-4 h-4 text-rose-400" />;
+      case 'maintenance_due': return <Wrench className="w-4 h-4 text-amber-400" />;
       default: return <Bell className="w-4 h-4 text-emerald-400" />;
     }
   };
@@ -343,9 +345,15 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
               </p>
 
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-mono">
-                <span>{zone.coordinates.length} {lang === 'ar' ? 'إحداثيات جغرافية' : 'sommets GPS'}</span>
+                <span>
+                  {zone.assignedVehicleIds?.length || 0} {lang === 'ar' ? 'مركبة مرتبطة' : 'véhicules affectés'}
+                </span>
                 <span className="text-emerald-600 dark:text-emerald-400 font-sans font-semibold">
-                  {lang === 'ar' ? 'المراقبة نشطة' : 'Surveillance active'}
+                  {zone.ruleType === 'must_stay_inside' 
+                    ? (lang === 'ar' ? 'ممنوع الخروج' : 'Confinement obligatoire')
+                    : zone.ruleType === 'forbidden_to_enter'
+                    ? (lang === 'ar' ? 'منطقة محظورة' : 'Interdiction d\'accès')
+                    : (lang === 'ar' ? 'المراقبة نشطة' : 'Surveillance active')}
                 </span>
               </div>
             </div>

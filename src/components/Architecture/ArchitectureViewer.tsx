@@ -16,7 +16,9 @@ import {
   Workflow,
   Sparkles,
   ArrowRight,
-  GitBranch
+  GitBranch,
+  BookOpen,
+  FileText
 } from 'lucide-react';
 import { translations, Language } from '../../i18n/translations';
 
@@ -26,7 +28,7 @@ interface ArchitectureViewerProps {
 
 export const ArchitectureViewer: React.FC<ArchitectureViewerProps> = ({ lang }) => {
   const t = translations[lang];
-  const [activeSection, setActiveSection] = useState<'overview' | 'protocol' | 'database' | 'security' | 'cndp'>('overview');
+  const [activeSection, setActiveSection] = useState<'overview' | 'protocol' | 'database' | 'security' | 'cndp' | 'manual' | 'runbook'>('overview');
 
   return (
     <div className="p-4 lg:p-6 space-y-6 max-w-7xl mx-auto text-slate-800 dark:text-slate-200">
@@ -83,6 +85,24 @@ export const ArchitectureViewer: React.FC<ArchitectureViewerProps> = ({ lang }) 
             }`}
           >
             {lang === 'ar' ? 'مطابقة CNDP و DGSSI' : 'Conformité CNDP & DGSSI'}
+          </button>
+          <button
+            onClick={() => setActiveSection('manual')}
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
+              activeSection === 'manual' ? 'bg-emerald-600 text-white font-bold' : 'text-emerald-700 dark:text-emerald-400 hover:text-emerald-900 dark:hover:text-white bg-emerald-50 dark:bg-emerald-950/40'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>{lang === 'ar' ? 'دليل الاستخدام (User Manual)' : 'Manuel d\'Utilisation'}</span>
+          </button>
+          <button
+            onClick={() => setActiveSection('runbook')}
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
+              activeSection === 'runbook' ? 'bg-emerald-600 text-white font-bold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{lang === 'ar' ? 'كراس التشغيل (Runbook SOP)' : 'Runbook d\'Exploitation'}</span>
           </button>
         </div>
       </div>
@@ -446,6 +466,203 @@ export const ArchitectureViewer: React.FC<ArchitectureViewerProps> = ({ lang }) 
                 <li>{lang === 'ar' ? 'الاستضافة الإلزامية داخل التراب الوطني (مركز بيانات وطني سيادي معتمد).' : 'Hébergement obligatoire sur le territoire marocain (Data Center national souverain certifié).'}</li>
                 <li>{lang === 'ar' ? 'التشفير الشامل من طرف إلى طرف (TLS 1.3، شبكة VPN APN خاصة لشرائح SIM).' : 'Chiffrement de bout-en-bout (TLS 1.3, VPN APN privé pour les cartes SIM des traceurs GPS).'}</li>
                 <li>{lang === 'ar' ? 'تسجيل غير قابل للتعديل لكافة عمليات الدخول ومحاولات الولوج مع أختام زمنية.' : 'Journalisation inaltérable des accès (audit logs) horodatée avec rétention réglementaire.'}</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Section 6: User Manual (USER_MANUAL.md) */}
+      {activeSection === 'manual' && (
+        <div className="space-y-6 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-6">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400">
+                  <BookOpen className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    {lang === 'ar' ? 'دليل الاستخدام والتشغيل الميداني (USER_MANUAL.md)' : 'Manuel d\'Utilisation & Guide Opérationnel TrakMaroc'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {lang === 'ar' ? 'دليل شامل لكافة وحدات إدارة الأسطول والمناطق الجغرافية والصيانة' : 'Documentation complète couvrant l\'ensemble des 12 modules opérationnels'}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300">
+                v2.4 PRO FLEET
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Module 1 */}
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
+                <h4 className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-[10px]">1</span>
+                  <span>{lang === 'ar' ? 'التتبع الحي ومراقبة الجدار التلأماتي' : 'Poste de Contrôle & Suivi GPS en Temps Réel'}</span>
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'عرض وتصنيف المركبات حسب الحالة (متحركة 🟢، متوقفة مع تشغيل المحرك 🟡، متوقفة 🔴). خيارات شاشة التحكم الكاملة (Control Room Fullscreen) وتجميع العلامات (Clustering).'
+                    : 'Supervision globale de la flotte avec états instantanés (Actif 🟢, Ralenti 🟡, Arrêté 🔴). Mode plein écran Mur d\'Images avec affichage tête haute télématique (HUD).'}
+                </p>
+              </div>
+
+              {/* Module 2 */}
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
+                <h4 className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-[10px]">2</span>
+                  <span>{lang === 'ar' ? 'المناطق الجغرافية الافتراضية (Géofencing)' : 'Périmètres Virtuels & Géofencing Intuitif'}</span>
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'رسم مباشر على الخريطة بنمط الدائرة (نصف القطر 300م - 15كم) أو المضلع الحر مع إمكانية إلغاء وحذف النقاط أو إلغاء الرسم بالكامل (زر تراجع وزر مسح). تخصيص مركبات وقواعد حظر أو إلزام.'
+                    : 'Tracé interactif direct sur carte (Cercle ou Polygone libre). Commandes d\'annulation et suppression des sommets en cours (Touche Retour / Échap), affectation multi-véhicules et règles de confinement vs exclusion.'}
+                </p>
+              </div>
+
+              {/* Module 3 */}
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
+                <h4 className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-[10px]">3</span>
+                  <span>{lang === 'ar' ? 'الصيانة الاستباقية وتنبيهات العداد (Odomètre)' : 'Maintenance Prédictive & Rappels Odomètre'}</span>
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'جدولة دورية حسب عداد الكيلومترات (مثل تغيير زيت المحرك كل 10,000 كم) مع تنبيه استباقي قبل 1,000 كم وخاصية التجديد التلقائي (Auto-renew) وتوثيق فواتير الورشة.'
+                    : 'Paramétrage d\'échéances kilométriques récurrentes (vidange 10 000 km, filtres 20 000 km, plaquettes). Alerte d\'approche (< 1 000 km), renouvellement automatique et journal d\'atelier.'}
+                </p>
+              </div>
+
+              {/* Module 4 */}
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
+                <h4 className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-[10px]">4</span>
+                  <span>{lang === 'ar' ? 'السائقين والسلامة الطرقية RSE والقيادة الاقتصادية' : 'Chauffeurs, RSE & Éco-Conduite'}</span>
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'مراقبة سقف السياقة المتواصلة (حد أقصى 4h30 قبل استراحة إجبارية بـ 45 دقيقة)، وسقف 9 ساعات يومياً، واحتساب تصنيف القيادة الاقتصادية وتخصيص السائقين.'
+                    : 'Surveillance des heures de conduite continue (limite 4h30 avant pause obligatoire de 45 min) et du plafond journalier (9h). Calcul d\'éco-score basé sur les accélérations et freinages brusques.'}
+                </p>
+              </div>
+
+              {/* Module 5 */}
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
+                <h4 className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-[10px]">5</span>
+                  <span>{lang === 'ar' ? 'مراقبة الوقود ورصد السحب غير المصرح به' : 'Intelligence Carburant & Alarme Siphonnage'}</span>
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'رصد فوري لأي انخفاض مفاجئ في مستوى الخزان (أكثر من 15 لتر أثناء التوقف) وإطلاق إنذار سرقة مباشر مع إحداثيات الموقع وتاريخه.'
+                    : 'Mesure continue via sondes capacitives/ultrasons. Alerte immédiate en cas de chute anormale (> 15L en arrêt) avec localisation GPS précise du lieu de l\'incident.'}
+                </p>
+              </div>
+
+              {/* Module 6 */}
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
+                <h4 className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-[10px]">6</span>
+                  <span>{lang === 'ar' ? 'تطبيق الهاتف وبنك اختبارات السيناريوهات' : 'App Mobile & Banc d\'Essais Télématiques'}</span>
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'تطبيق هاتف للميدان مع 5 تبويبات وتفعيل قاطع المحرك عن بعد. بالإضافة إلى محاكي السيناريوهات التلأماتية بـ 7 سيناريوهات جاهزة بنقرة واحدة.'
+                    : 'Application mobile native à 5 onglets avec coupe-circuit anti-démarrage télécommandé. Banc d\'essais avec 7 scénarios d\'alarmes d\'un clic et injecteur manuel de trames.'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Section 7: Operational Runbook & SOPs (FLEET_RUNBOOK.md) */}
+      {activeSection === 'runbook' && (
+        <div className="space-y-6 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-6">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400">
+                  <FileText className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    {lang === 'ar' ? 'كراس إجراءات التشغيل القياسية (FLEET_RUNBOOK.md)' : 'Runbook d\'Exploitation & Procédures d\'Urgence (SOP)'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {lang === 'ar' ? 'مخطط تصعيد الحوادث وإجراءات قاطع المحرك وسحب الوقود وخروج النطاق' : 'Matrice d\'escalade et protocoles d\'intervention pour la salle de contrôle'}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300">
+                SOP OPERATIONAL
+              </span>
+            </div>
+
+            {/* Incident Matrix */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left rtl:text-right border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-400 uppercase text-[10px] font-mono">
+                    <th className="py-2.5 px-3">Priorité</th>
+                    <th className="py-2.5 px-3">Type d'Alarme</th>
+                    <th className="py-2.5 px-3">Condition Déclenchante</th>
+                    <th className="py-2.5 px-3">Délai Max</th>
+                    <th className="py-2.5 px-3">Action Standard</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold text-[10px]">P0 CRITIQUE</span></td>
+                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">Vol / Démarrage Forcé</td>
+                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">Mouvement non autorisé / Coupure 24V</td>
+                    <td className="py-2.5 px-3 text-rose-600 font-bold">&lt; 3 min</td>
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">Télé-coupure moteur immédiate + Appel Forces de l'Ordre</td>
+                  </tr>
+                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold text-[10px]">P0 CRITIQUE</span></td>
+                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">Sortie de Géofence</td>
+                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">Franchissement limite extérieure assignée</td>
+                    <td className="py-2.5 px-3 text-rose-600 font-bold">&lt; 5 min</td>
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">Appel direct chauffeur + Télémétrie haute fréquence (5s)</td>
+                  </tr>
+                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold text-[10px]">P0 CRITIQUE</span></td>
+                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">Siphonnage Carburant</td>
+                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">Chute &gt; 15L en stationnement (ACC OFF)</td>
+                    <td className="py-2.5 px-3 text-rose-600 font-bold">&lt; 5 min</td>
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">Localisation précise + Rapport PDF avec horodatage sonde</td>
+                  </tr>
+                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">P1 ALERTE</span></td>
+                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">Seuil Odomètre Imminent</td>
+                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">Distance restante &le; 1 000 km avant vidange</td>
+                    <td className="py-2.5 px-3 text-amber-600 font-bold">&lt; 24 h</td>
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">Réservation créneau atelier + Bon de commande filtres/huile</td>
+                  </tr>
+                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">P1 ALERTE</span></td>
+                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">Dépassement RSE Fatigue</td>
+                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">&gt; 4h30 de conduite continue sans pause</td>
+                    <td className="py-2.5 px-3 text-amber-600 font-bold">&lt; 15 min</td>
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">Ordre d'arrêt sur aire de repos la plus proche (pause 45 min)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            {/* SOP Details Box */}
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
+              <h4 className="font-bold text-xs text-slate-900 dark:text-white">
+                {lang === 'ar' ? 'بروتوكول تسليم المهام بين فرق المداومة (Relève de Quart) :' : 'Protocole de Relève de Quart (06h00 / 14h00 / 22h00) :'}
+              </h4>
+              <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-1 list-disc list-inside">
+                <li>Acquittement formel de toutes les alertes critiques résolues dans le centre d'alertes.</li>
+                <li>Inventaire des véhicules avec coupe-circuit moteur actif.</li>
+                <li>Contrôle de la disponibilité du port Traccar 5027 et de la latence moyenne de transmission (&lt; 2s).</li>
+                <li>Archivage automatique de la main courante d'exploitation.</li>
               </ul>
             </div>
           </div>
