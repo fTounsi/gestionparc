@@ -588,9 +588,17 @@ export const PredictiveMaintenanceView: React.FC<PredictiveMaintenanceViewProps>
     setCompletedLogs(prev => [newLog, ...prev]);
 
     setCompletingReminder(null);
-    alert(lang === 'fr' 
-      ? `Entretien validé avec succès ! Le compteur a été remis à zéro pour un prochain cycle à ${nextOdometer.toLocaleString()} km.` 
-      : 'تم تسجيل الصيانة بنجاح وإعادة ضبط العداد للدورة القادمة.');
+    setActiveToastAlert({
+      title: lang === 'fr' ? 'Entretien Validé & Compteur Réinitialisé' : 'تم تسجيل الصيانة بنجاح',
+      message:
+        lang === 'fr'
+          ? `Prochaine échéance programmée à ${nextOdometer.toLocaleString()} km (${completingReminder.vehiclePlate}).`
+          : `تم تحديث الموعد القادم إلى ${nextOdometer.toLocaleString()} كلم.`,
+      plate: completingReminder.vehiclePlate,
+      remainingKm: completingReminder.intervalKm,
+      severity: 'warning',
+    });
+    setTimeout(() => setActiveToastAlert(null), 5000);
   };
 
   // Create new odometer reminder
@@ -622,11 +630,9 @@ export const PredictiveMaintenanceView: React.FC<PredictiveMaintenanceViewProps>
     setIsAddReminderModalOpen(false);
   };
 
-  // Delete reminder
-  const handleDeleteReminder = (id: string, title: string) => {
-    if (window.confirm(lang === 'fr' ? `Supprimer le rappel "${title}" ?` : `هل أنت متأكد من حذف التذكير "${title}"؟`)) {
-      setOdometerReminders(prev => prev.filter(r => r.id !== id));
-    }
+  // Delete reminder cleanly without window.confirm
+  const handleDeleteReminder = (id: string) => {
+    setOdometerReminders(prev => prev.filter(r => r.id !== id));
   };
 
   const totalMaintenanceBudgetMonth = completedLogs.reduce((acc, l) => acc + l.costMad, 0);
@@ -1010,37 +1016,27 @@ export const PredictiveMaintenanceView: React.FC<PredictiveMaintenanceViewProps>
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
                   {/* Mark as Completed / Reset button */}
                   <button
+                    type="button"
                     onClick={() => {
                       setCompletingReminder(reminder);
                       setCompletionCost(reminder.costEstimateMad);
                       setCompletionWorkshop('Atelier Central Bouskoura');
                       setCompletionInvoiceRef(`FAC-${Date.now().toString().slice(-4)}`);
                     }}
-                    className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition-all cursor-pointer"
+                    className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-all cursor-pointer"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>{lang === 'fr' ? 'Service Réalisé' : 'تسجيل الإنجاز'}</span>
+                    <span>{lang === 'fr' ? 'Valider Service Réalisé' : 'تسجيل الإنجاز'}</span>
                   </button>
 
-                  {/* Simulation / Trigger Alert Button */}
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => handleTriggerOdometerAlert(reminder)}
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 text-[11px] font-bold cursor-pointer transition-all hover:scale-105"
-                      title={lang === 'fr' ? 'Déclencher l\'alerte kilométrique en direct' : 'محاكاة التنبيه الكيلومتري'}
-                    >
-                      <Radio className="w-3 h-3 text-rose-600 animate-pulse" />
-                      <span>{lang === 'fr' ? 'Tester Alerte' : 'اختبار'}</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleDeleteReminder(reminder.id, reminder.title)}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
-                      title="Supprimer ce rappel"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteReminder(reminder.id)}
+                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                    title="Supprimer ce rappel"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
             );

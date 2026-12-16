@@ -33,16 +33,26 @@ import {
   Eye,
   CheckCircle2,
   Zap,
-  Info
+  Info,
+  Star
 } from 'lucide-react';
-import { Driver, Vehicle } from '../../types/fleet';
+import { Driver, Vehicle, DriverAward, AlertNotification } from '../../types/fleet';
 import { Language, translations } from '../../i18n/translations';
+import {
+  DEPARTMENT_DIVISIONS_MAP,
+  getDivisionsForDepartment,
+  getDefaultDivisionForDepartment,
+  getDriverAssignedVehicleIds,
+} from '../../utils/fleetOrganization';
 
 interface DriverManagementViewProps {
   drivers: Driver[];
   vehicles: Vehicle[];
+  alerts?: AlertNotification[];
   lang: Language;
+  currentAward?: DriverAward | null;
   onAssignDriver: (driverId: string, vehicleId?: string) => void;
+  onAssignDriverVehicles?: (driverId: string, vehicleIds: string[], activeVehicleId?: string) => void;
   onAddDriver: (driver: Driver) => void;
   onUpdateDriver: (driver: Driver) => void;
 }
@@ -54,7 +64,9 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
   drivers,
   vehicles,
   lang,
+  currentAward,
   onAssignDriver,
+  onAssignDriverVehicles,
   onAddDriver,
   onUpdateDriver,
 }) => {
@@ -64,10 +76,14 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedDepartment, setSelectedDepartment] = useState('all');
+  const [selectedDivision, setSelectedDivision] = useState('all');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
 
   // Modals state
   const [assigningDriver, setAssigningDriver] = useState<Driver | null>(null);
+  const [modalSelectedVehicleIds, setModalSelectedVehicleIds] = useState<string[]>([]);
+  const [modalActiveVehicleId, setModalActiveVehicleId] = useState<string | undefined>(undefined);
+  const [modalVehicleSearch, setModalVehicleSearch] = useState('');
   const [inspectingDriver, setInspectingDriver] = useState<Driver | null>(null);
   const [isAddDriverOpen, setIsAddDriverOpen] = useState(false);
   const [editingDriver, setEditingDriver] = useState<Driver | null>(null);
@@ -83,22 +99,57 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
     licenseExpiry: '2028-12-31',
     medicalCheckupDate: '2026-06-30',
     department: 'Direction Flotte Poids Lourds',
+    division: getDefaultDivisionForDepartment('Direction Flotte Poids Lourds'),
     status: 'off_duty',
   });
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    setTimeout(() => setToastMessage(null), 3200);
   };
 
-  // Unique departments for filter
+  const openAssignModal = (driver: Driver) => {
+    const ids = getDriverAssignedVehicleIds(driver);
+    setAssigningDriver(driver);
+    setModalSelectedVehicleIds(ids);
+    setModalActiveVehicleId(
+      driver.assignedVehicleId && ids.includes(driver.assignedVehicleId)
+        ? driver.assignedVehicleId
+        : ids[0]
+    );
+    setModalVehicleSearch('');
+  };
+
+  const getAssignedVehiclesForDriver = (driver: Driver) => {
+    const ids = getDriverAssignedVehicleIds(driver);
+    const list = vehicles.filter((v) => ids.includes(v.id));
+    const active =
+      list.find((v) => v.id === driver.assignedVehicleId) || list[0];
+    return { ids, list, active };
+  };
+
+  // Unique departments & divisions for filters
   const departments = useMemo(() => {
     const set = new Set(drivers.map((d) => d.department));
     return ['all', ...Array.from(set)];
   }, [drivers]);
 
+  const availableDivisions = useMemo(() => {
+    const divSet = new Set<string>();
+    if (selectedDepartment !== 'all') {
+      getDivisionsForDepartment(selectedDepartment).forEach((d) => divSet.add(d));
+    }
+    drivers
+      .filter((d) => selectedDepartment === 'all' || d.department === selectedDepartment)
+      .forEach((d) => {
+        if (d.division) divSet.add(d.division);
+      });
+    return ['all', ...Array.from(divSet)];
+  }, [drivers, selectedDepartment]);
+
   // KPIs
   const totalDrivers = drivers.length;
+  const assignedDriversCount = drivers.filter((d) => getDriverAssignedVehicleIds(d).length > 0).length;
   const activeDrivingCount = drivers.filter((d) => d.status === 'driving').length;
   const onBreakCount = drivers.filter((d) => d.status === 'on_break' || d.status === 'rest').length;
   const avgEcoScore = Math.round(drivers.reduce((acc, d) => acc + d.ecoScore, 0) / (totalDrivers || 1));
@@ -107,17 +158,21 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
   // Filtered drivers
   const filteredDrivers = useMemo(() => {
     return drivers.filter((driver) => {
+      const assignedIds = getDriverAssignedVehicleIds(driver);
+
       // Status filter
-      if (statusFilter === 'unassigned' && driver.assignedVehicleId) return false;
+      if (statusFilter === 'unassigned' && assignedIds.length > 0) return false;
       if (statusFilter !== 'all' && statusFilter !== 'unassigned' && driver.status !== statusFilter) return false;
 
-      // Department filter
+      // Department & Division filters
       if (selectedDepartment !== 'all' && driver.department !== selectedDepartment) return false;
+      const driverDiv = driver.division || getDefaultDivisionForDepartment(driver.department);
+      if (selectedDivision !== 'all' && driverDiv !== selectedDivision) return false;
 
       // Search query
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
-      const assignedVeh = vehicles.find((v) => v.id === driver.assignedVehicleId);
+      const assignedVehs = vehicles.filter((v) => assignedIds.includes(v.id));
 
       return (
         driver.name.toLowerCase().includes(q) ||
@@ -125,10 +180,16 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
         driver.licenseNumber.toLowerCase().includes(q) ||
         driver.phone.includes(q) ||
         driver.department.toLowerCase().includes(q) ||
-        (assignedVeh && (assignedVeh.plate.toLowerCase().includes(q) || assignedVeh.plateCode.toLowerCase().includes(q)))
+        driverDiv.toLowerCase().includes(q) ||
+        assignedVehs.some(
+          (v) =>
+            v.plate.toLowerCase().includes(q) ||
+            v.plateCode.toLowerCase().includes(q) ||
+            v.brand.toLowerCase().includes(q)
+        )
       );
     });
-  }, [drivers, vehicles, statusFilter, selectedDepartment, searchQuery]);
+  }, [drivers, vehicles, statusFilter, selectedDepartment, selectedDivision, searchQuery]);
 
   // Ranked drivers for leaderboard view
   const rankedDrivers = useMemo(() => {
@@ -148,9 +209,12 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
       'Nom du Chauffeur',
       'CIN',
       'Telephone',
+      'Departement',
+      'Division',
       'Permis',
       'Categories',
-      'Vehicule Affecte',
+      'Vehicule Actif',
+      'Tous Vehicules Affectes',
       'Statut Actuel',
       'Heures Conduite Jour',
       'Heures Conduite Semaine',
@@ -163,14 +227,18 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
     ];
 
     const rows = drivers.map((d) => {
-      const v = vehicles.find((veh) => veh.id === d.assignedVehicleId);
+      const { list, active } = getAssignedVehiclesForDriver(d);
+      const allPlates = list.map((veh) => veh.plateCode).join(' | ');
       return [
         `"${d.name}"`,
         `"${d.cin}"`,
         `"${d.phone}"`,
+        `"${d.department}"`,
+        `"${d.division || getDefaultDivisionForDepartment(d.department)}"`,
         `"${d.licenseNumber}"`,
         `"${d.licenseCategory}"`,
-        `"${v ? v.plateCode : 'Aucun'}"`,
+        `"${active ? active.plateCode : 'Aucun'}"`,
+        `"${allPlates || 'Aucun'}"`,
         `"${d.status}"`,
         `"${formatMinutes(d.drivingHoursTodayMinutes)}"`,
         `"${formatMinutes(d.weeklyDrivingHoursMinutes)}"`,
@@ -187,7 +255,7 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `TrakMaroc_Chauffeurs_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `FlotteMaestro_Chauffeurs_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -198,16 +266,37 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
   const handleSubmitDriverForm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name || !formData.cin) {
-      alert('Veuillez renseigner le nom et le CIN du chauffeur.');
       return;
     }
+
+    const dept = formData.department || 'Direction Flotte Poids Lourds';
+    const div = formData.division || getDefaultDivisionForDepartment(dept);
+    const formVehIds = Array.from(
+      new Set([
+        ...(Array.isArray(formData.assignedVehicleIds) ? formData.assignedVehicleIds : []),
+        ...(formData.assignedVehicleId ? [formData.assignedVehicleId] : []),
+      ])
+    );
+    const primaryVehId =
+      formData.assignedVehicleId && formVehIds.includes(formData.assignedVehicleId)
+        ? formData.assignedVehicleId
+        : formVehIds[0];
 
     if (editingDriver) {
       const updated: Driver = {
         ...editingDriver,
-        ...formData as Driver,
+        ...(formData as Driver),
+        department: dept,
+        division: div,
+        assignedVehicleIds: formVehIds,
+        assignedVehicleId: primaryVehId,
       };
       onUpdateDriver(updated);
+      if (onAssignDriverVehicles) {
+        onAssignDriverVehicles(updated.id, formVehIds, primaryVehId);
+      } else if (primaryVehId !== editingDriver.assignedVehicleId) {
+        onAssignDriver(updated.id, primaryVehId);
+      }
       showToast(lang === 'ar' ? 'تم تحديث بيانات السائق بنجاح' : 'Profil chauffeur mis à jour');
       setEditingDriver(null);
     } else {
@@ -221,8 +310,10 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
         licenseExpiry: formData.licenseExpiry || '2028-12-31',
         medicalCheckupDate: formData.medicalCheckupDate || '2026-12-31',
         status: (formData.status as any) || 'off_duty',
-        department: formData.department || 'Direction Flotte Poids Lourds',
-        assignedVehicleId: formData.assignedVehicleId,
+        department: dept,
+        division: div,
+        assignedVehicleId: primaryVehId,
+        assignedVehicleIds: formVehIds,
         ecoScore: 85,
         safetyScore: 88,
         fuelEfficiencyL100km: 28.5,
@@ -243,8 +334,12 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
       };
 
       onAddDriver(newDriver);
-      if (formData.assignedVehicleId) {
-        onAssignDriver(newDriver.id, formData.assignedVehicleId);
+      if (formVehIds.length > 0) {
+        if (onAssignDriverVehicles) {
+          onAssignDriverVehicles(newDriver.id, formVehIds, primaryVehId);
+        } else if (primaryVehId) {
+          onAssignDriver(newDriver.id, primaryVehId);
+        }
       }
       showToast(lang === 'ar' ? 'تم تسجيل السائق الجديد في الأسطول' : 'Nouveau chauffeur enregistré avec succès');
       setIsAddDriverOpen(false);
@@ -259,7 +354,10 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
       licenseExpiry: '2028-12-31',
       medicalCheckupDate: '2026-06-30',
       department: 'Direction Flotte Poids Lourds',
+      division: getDefaultDivisionForDepartment('Direction Flotte Poids Lourds'),
       status: 'off_duty',
+      assignedVehicleIds: [],
+      assignedVehicleId: undefined,
     });
   };
 
@@ -329,7 +427,7 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
             {totalDrivers}
           </div>
           <div className="text-[11px] text-slate-400">
-            {drivers.filter((d) => d.assignedVehicleId).length} {lang === 'ar' ? 'مع مركبة مخصصة' : 'affectés à un véhicule'}
+            {assignedDriversCount} {lang === 'ar' ? 'مع مركبة مخصصة' : 'affectés aux véhicules'}
           </div>
         </div>
 
@@ -467,12 +565,27 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
           {/* Department Dropdown */}
           <select
             value={selectedDepartment}
-            onChange={(e) => setSelectedDepartment(e.target.value)}
+            onChange={(e) => {
+              setSelectedDepartment(e.target.value);
+              setSelectedDivision('all');
+            }}
             className="px-3 py-1.5 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 outline-none cursor-pointer"
           >
-            <option value="all">{lang === 'ar' ? 'جميع الأقسام' : 'Toutes les divisions'}</option>
+            <option value="all">{lang === 'ar' ? 'جميع الإدارات' : 'Tous les départements'}</option>
             {departments.filter((d) => d !== 'all').map((dept) => (
               <option key={dept} value={dept}>{dept}</option>
+            ))}
+          </select>
+
+          {/* Division Dropdown (cascading) */}
+          <select
+            value={selectedDivision}
+            onChange={(e) => setSelectedDivision(e.target.value)}
+            className="px-3 py-1.5 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 outline-none cursor-pointer"
+          >
+            <option value="all">{lang === 'ar' ? 'جميع الأقسام الفرعية' : 'Toutes les divisions'}</option>
+            {availableDivisions.filter((div) => div !== 'all').map((div) => (
+              <option key={div} value={div}>{div}</option>
             ))}
           </select>
         </div>
@@ -521,19 +634,24 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
       {viewMode === 'grid' && (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredDrivers.map((driver) => {
-            const assignedVehicle = vehicles.find((v) => v.id === driver.assignedVehicleId);
+            const { list: assignedVehiclesList, active: assignedVehicle } = getAssignedVehiclesForDriver(driver);
+            const secondaryVehicles = assignedVehiclesList.filter((v) => v.id !== assignedVehicle?.id);
             const isDriving = driver.status === 'driving';
             const isOnBreak = driver.status === 'on_break';
             const isRest = driver.status === 'rest';
+            const isCurrentAwardWinner = currentAward?.driverId === driver.id;
 
             // Percentages for driving hours
             const dailyPercent = Math.min(100, Math.round((driver.drivingHoursTodayMinutes / driver.maxDailyHoursMinutes) * 100));
-            const weeklyPercent = Math.min(100, Math.round((driver.weeklyDrivingHoursMinutes / driver.maxWeeklyHoursMinutes) * 100));
 
             return (
               <div
                 key={driver.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-5 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between space-y-4"
+                className={`bg-white dark:bg-slate-900 border rounded-3xl p-5 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between space-y-4 ${
+                  isCurrentAwardWinner
+                    ? 'border-amber-300 dark:border-amber-500/50'
+                    : 'border-slate-200/80 dark:border-slate-800'
+                }`}
               >
                 {/* Top Card: Driver Profile & Status */}
                 <div className="space-y-3">
@@ -546,7 +664,7 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
                         <span
                           className={`absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-white dark:border-slate-900 ${
                             isDriving
-                              ? 'bg-emerald-500 animate-pulse'
+                              ? 'bg-emerald-500'
                               : isOnBreak
                               ? 'bg-blue-500'
                               : isRest
@@ -557,21 +675,28 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
                       </div>
 
                       <div>
-                        <div className="font-bold text-sm text-slate-900 dark:text-white leading-tight">
-                          {driver.name}
+                        <div className="font-bold text-sm text-slate-900 dark:text-white leading-tight flex items-center gap-1.5 flex-wrap">
+                          <span>{driver.name}</span>
+                          {isCurrentAwardWinner && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60 text-[10px] font-bold">
+                              <Trophy className="w-3 h-3 text-amber-500" />
+                              <span>{lang === 'ar' ? 'سائق الشهر' : 'Chauffeur du mois'}</span>
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                           CIN: {driver.cin} • Permis {driver.licenseCategory}
                         </div>
                         <div className="text-[10px] text-slate-400 dark:text-slate-500">
                           {driver.department}
+                          {driver.division ? ` · ${driver.division}` : ''}
                         </div>
                       </div>
                     </div>
 
                     {/* Status Badge */}
                     <span
-                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1.5 ${
+                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1.5 shrink-0 ${
                         isDriving
                           ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                           : isOnBreak
@@ -591,46 +716,75 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
                     </span>
                   </div>
 
-                  {/* Assigned Vehicle Section */}
+                  {/* Assigned Vehicles Section (1-to-Many with Active Vehicle Marker) */}
                   <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/60 space-y-2">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                         <Car className="w-3.5 h-3.5" />
-                        <span>{lang === 'ar' ? 'المركبة المعينة' : 'Véhicule Affecté'}</span>
+                        <span>
+                          {assignedVehiclesList.length > 1
+                            ? (lang === 'ar' ? `المركبات المعينة (${assignedVehiclesList.length})` : `Véhicules Affectés (${assignedVehiclesList.length})`)
+                            : (lang === 'ar' ? 'المركبة المعينة' : 'Véhicule Affecté')}
+                        </span>
                       </span>
 
                       <button
-                        onClick={() => setAssigningDriver(driver)}
+                        onClick={() => openAssignModal(driver)}
                         className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
                       >
                         <Link2 className="w-3 h-3" />
-                        <span>{assignedVehicle ? (lang === 'ar' ? 'تغيير' : 'Changer') : (lang === 'ar' ? 'تعيين' : 'Assigner')}</span>
+                        <span>{assignedVehiclesList.length > 0 ? (lang === 'ar' ? 'تعديل التعيين' : 'Gérer') : (lang === 'ar' ? 'تعيين' : 'Assigner')}</span>
                       </button>
                     </div>
 
                     {assignedVehicle ? (
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-2xs">
-                            {assignedVehicle.plate}
-                          </span>
-                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            {assignedVehicle.brand} {assignedVehicle.model}
-                          </span>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="inline-flex items-center gap-1 font-mono font-bold text-xs px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-slate-900 dark:text-white shadow-2xs shrink-0">
+                              <Star className="w-3 h-3 text-emerald-500 fill-emerald-500" />
+                              {assignedVehicle.plate}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">
+                              {assignedVehicle.brand} {assignedVehicle.model}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                              {lang === 'ar' ? 'نشط' : 'Actif'}
+                            </span>
+                            {assignedVehicle.speedKmH > 0 && (
+                              <span className="font-mono text-emerald-500 text-xs font-bold">
+                                {assignedVehicle.speedKmH} km/h
+                              </span>
+                            )}
+                          </div>
                         </div>
 
-                        {assignedVehicle.speedKmH > 0 && (
-                          <span className="font-mono text-emerald-500 text-xs font-bold">
-                            {assignedVehicle.speedKmH} km/h
-                          </span>
+                        {secondaryVehicles.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/70 dark:border-slate-700/60">
+                            <span className="text-[10px] text-slate-400 mr-1">
+                              {lang === 'ar' ? 'إضافية:' : 'Secondaires:'}
+                            </span>
+                            {secondaryVehicles.map((sec) => (
+                              <span
+                                key={sec.id}
+                                className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                                title={`${sec.brand} ${sec.model} (${sec.department})`}
+                              >
+                                {sec.plateCode} · {sec.brand}
+                              </span>
+                            ))}
+                          </div>
                         )}
                       </div>
                     ) : (
                       <div className="flex items-center justify-between text-xs text-amber-600 dark:text-amber-400 font-medium">
                         <span>{lang === 'ar' ? 'سائق متاح في الاحتياط' : 'Chauffeur disponible en réserve'}</span>
                         <button
-                          onClick={() => setAssigningDriver(driver)}
-                          className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold hover:bg-amber-500/25"
+                          onClick={() => openAssignModal(driver)}
+                          className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold hover:bg-amber-500/25 cursor-pointer"
                         >
                           + Assigner
                         </button>
@@ -766,7 +920,8 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredDrivers.map((driver) => {
-                  const assignedVehicle = vehicles.find((v) => v.id === driver.assignedVehicleId);
+                  const { list: assignedList, active: assignedVehicle } = getAssignedVehiclesForDriver(driver);
+                  const extraCount = Math.max(0, assignedList.length - 1);
 
                   return (
                     <tr key={driver.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
@@ -777,22 +932,37 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
                             {driver.name.slice(0, 2).toUpperCase()}
                           </div>
                           <div>
-                            <div className="font-bold text-slate-900 dark:text-white">{driver.name}</div>
-                            <div className="text-[10px] text-slate-400 font-mono">CIN: {driver.cin}</div>
+                            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <span>{driver.name}</span>
+                              {currentAward?.driverId === driver.id && (
+                                <span title="Chauffeur du mois" className="inline-flex items-center">
+                                  <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              CIN: {driver.cin} • {driver.division || getDefaultDivisionForDepartment(driver.department)}
+                            </div>
                           </div>
                         </div>
                       </td>
 
-                      {/* Assigned vehicle */}
+                      {/* Assigned vehicles */}
                       <td className="py-3 px-4">
                         {assignedVehicle ? (
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-bold text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="inline-flex items-center gap-1 font-mono font-bold text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700">
+                              <Star className="w-2.5 h-2.5 text-emerald-500 fill-emerald-500" />
                               {assignedVehicle.plate}
                             </span>
                             <span className="text-slate-600 dark:text-slate-400 text-[11px]">
                               {assignedVehicle.brand}
                             </span>
+                            {extraCount > 0 && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                                +{extraCount}
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <span className="text-amber-600 dark:text-amber-400 font-medium text-[11px]">
@@ -855,15 +1025,15 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
                       <td className="py-3 px-4 text-end">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
-                            onClick={() => setAssigningDriver(driver)}
-                            className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-emerald-500"
-                            title="Changer affectation véhicule"
+                            onClick={() => openAssignModal(driver)}
+                            className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-emerald-500 cursor-pointer"
+                            title="Gérer les véhicules affectés"
                           >
                             <Link2 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => setInspectingDriver(driver)}
-                            className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100"
+                            className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 cursor-pointer"
                             title="Voir la fiche détaillée"
                           >
                             <Eye className="w-3.5 h-3.5" />
@@ -997,11 +1167,11 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
       )}
 
       {/* ==============================================================
-          MODAL 1: VEHICLE ASSIGNMENT MODAL (Affectation Véhicule)
+          MODAL 1: MULTI-VEHICLE ASSIGNMENT MODAL (1-to-Many + Active Vehicle)
          ============================================================== */}
       {assigningDriver && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-xl w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-emerald-500/15 text-emerald-500">
@@ -1009,112 +1179,225 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-900 dark:text-white">
-                    {lang === 'ar' ? 'تعيين مركبة للسائق' : 'Affecter un Véhicule'}
+                    {lang === 'ar' ? 'تخصيص مركبات السائق (مركبة أو أكثر)' : 'Affecter un ou plusieurs Véhicules'}
                   </h3>
                   <div className="text-xs text-slate-500">
-                    {assigningDriver.name} (CIN: {assigningDriver.cin})
+                    {assigningDriver.name} (CIN: {assigningDriver.cin}) • {assigningDriver.department}
                   </div>
                 </div>
               </div>
 
               <button
                 onClick={() => setAssigningDriver(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Currently assigned status */}
-            {assigningDriver.assignedVehicleId && (
-              <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                <div>
-                  <div className="text-[11px] text-slate-400 font-medium">Véhicule actuellement lié :</div>
-                  <div className="font-bold text-xs text-slate-800 dark:text-slate-200 mt-0.5">
-                    {vehicles.find((v) => v.id === assigningDriver.assignedVehicleId)?.plateCode} - {vehicles.find((v) => v.id === assigningDriver.assignedVehicleId)?.brand}
-                  </div>
+            {/* Active selection summary */}
+            <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                  {lang === 'ar'
+                    ? `المركبات المختارة: ${modalSelectedVehicleIds.length}`
+                    : `Sélection actuelle : ${modalSelectedVehicleIds.length} véhicule(s)`}
                 </div>
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                  {modalActiveVehicleId ? (
+                    <>
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        ★ {lang === 'ar' ? 'النشطة:' : 'Actif :'}
+                      </span>{' '}
+                      {vehicles.find((v) => v.id === modalActiveVehicleId)?.plateCode} —{' '}
+                      {vehicles.find((v) => v.id === modalActiveVehicleId)?.brand}{' '}
+                      {vehicles.find((v) => v.id === modalActiveVehicleId)?.model}
+                    </>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      {lang === 'ar' ? 'لا توجد مركبة مختارة (وضع الاحتياط)' : 'Aucun véhicule (chauffeur en réserve)'}
+                    </span>
+                  )}
+                </div>
+              </div>
 
+              {modalSelectedVehicleIds.length > 0 && (
                 <button
+                  type="button"
                   onClick={() => {
-                    onAssignDriver(assigningDriver.id, undefined);
-                    showToast(lang === 'ar' ? 'تم إلغاء تعيين المركبة' : 'Véhicule dissocié du chauffeur');
-                    setAssigningDriver(null);
+                    setModalSelectedVehicleIds([]);
+                    setModalActiveVehicleId(undefined);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-500/25 cursor-pointer flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-500/25 cursor-pointer flex items-center gap-1 shrink-0"
                 >
                   <Unlink className="w-3.5 h-3.5" />
-                  <span>{lang === 'ar' ? 'إلغاء التعيين' : 'Désassigner'}</span>
+                  <span>{lang === 'ar' ? 'مسح الكل' : 'Tout dissocier'}</span>
                 </button>
+              )}
+            </div>
+
+            {/* Search & Vehicle checklist */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                  {lang === 'ar'
+                    ? 'حدد المركبات المخصصة وحدد المركبة النشطة (★):'
+                    : 'Cochez les véhicules dédiés et marquez le véhicule actif (★) :'}
+                </div>
               </div>
-            )}
 
-            {/* Choose vehicle list */}
-            <div>
-              <div className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">
-                {lang === 'ar' ? 'اختر مركبة من الأسطول :' : 'Sélectionner un véhicule dans le parc :'}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={modalVehicleSearch}
+                  onChange={(e) => setModalVehicleSearch(e.target.value)}
+                  placeholder={lang === 'ar' ? 'تصفية باللوحة أو الطراز...' : 'Filtrer par plaque, marque, département...'}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 outline-none focus:border-emerald-500"
+                />
               </div>
 
-              <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
-                {vehicles.map((veh) => {
-                  const isCurrent = veh.id === assigningDriver.assignedVehicleId;
-                  const alreadyHasOtherDriver = drivers.find((d) => d.id !== assigningDriver.id && d.assignedVehicleId === veh.id);
+              <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
+                {vehicles
+                  .filter((veh) => {
+                    if (!modalVehicleSearch.trim()) return true;
+                    const q = modalVehicleSearch.toLowerCase();
+                    return (
+                      veh.plate.toLowerCase().includes(q) ||
+                      veh.plateCode.toLowerCase().includes(q) ||
+                      veh.brand.toLowerCase().includes(q) ||
+                      veh.model.toLowerCase().includes(q) ||
+                      veh.department.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((veh) => {
+                    const isChecked = modalSelectedVehicleIds.includes(veh.id);
+                    const isActivePrimary = modalActiveVehicleId === veh.id;
+                    const otherDriver = drivers.find(
+                      (d) =>
+                        d.id !== assigningDriver.id &&
+                        getDriverAssignedVehicleIds(d).includes(veh.id)
+                    );
 
-                  return (
-                    <div
-                      key={veh.id}
-                      onClick={() => {
-                        onAssignDriver(assigningDriver.id, veh.id);
-                        showToast(lang === 'ar' ? `تم تعيين المركبة ${veh.plateCode} للسائق` : `Véhicule ${veh.plateCode} affecté à ${assigningDriver.name}`);
-                        setAssigningDriver(null);
-                      }}
-                      className={`p-3 rounded-2xl border flex items-center justify-between cursor-pointer transition-all ${
-                        isCurrent
-                          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-emerald-500/50'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="font-mono font-bold text-xs px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                          {veh.plate}
-                        </div>
-                        <div>
-                          <div className="font-bold text-xs text-slate-900 dark:text-white">
-                            {veh.brand} {veh.model}
+                    const toggleVehicle = () => {
+                      if (isChecked) {
+                        const next = modalSelectedVehicleIds.filter((id) => id !== veh.id);
+                        setModalSelectedVehicleIds(next);
+                        if (modalActiveVehicleId === veh.id) {
+                          setModalActiveVehicleId(next[0]);
+                        }
+                      } else {
+                        const next = [...modalSelectedVehicleIds, veh.id];
+                        setModalSelectedVehicleIds(next);
+                        if (!modalActiveVehicleId) {
+                          setModalActiveVehicleId(veh.id);
+                        }
+                      }
+                    };
+
+                    return (
+                      <div
+                        key={veh.id}
+                        className={`p-3 rounded-2xl border flex items-center justify-between gap-2 transition-all ${
+                          isChecked
+                            ? 'bg-emerald-500/10 border-emerald-500/50 text-slate-900 dark:text-white'
+                            : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-emerald-500/40'
+                        }`}
+                      >
+                        <label className="flex items-center gap-3 cursor-pointer flex-1 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={toggleVehicle}
+                            className="w-4 h-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+                          />
+                          <div className="font-mono font-bold text-xs px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0">
+                            {veh.plateCode}
                           </div>
-                          <div className="text-[10px] text-slate-400">
-                            {veh.department.slice(0, 24)}...
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                              {veh.brand} {veh.model}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {veh.department}
+                              {veh.division ? ` · ${veh.division}` : ''}
+                            </div>
                           </div>
+                        </label>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isChecked ? (
+                            <button
+                              type="button"
+                              onClick={() => setModalActiveVehicleId(veh.id)}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                isActivePrimary
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-emerald-500/15 hover:text-emerald-600'
+                              }`}
+                            >
+                              <Star className={`w-3 h-3 ${isActivePrimary ? 'fill-white' : ''}`} />
+                              <span>
+                                {isActivePrimary
+                                  ? (lang === 'ar' ? 'المركبة النشطة' : 'Véhicule Actif')
+                                  : (lang === 'ar' ? 'تعيين كنشطة' : 'Définir Actif')}
+                              </span>
+                            </button>
+                          ) : otherDriver ? (
+                            <span className="text-[10px] text-amber-600 dark:text-amber-400 font-medium">
+                              {lang === 'ar' ? `من ${otherDriver.name.split(' ')[0]}` : `Transférer (${otherDriver.name.split(' ')[0]})`}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                              {lang === 'ar' ? 'متاح' : 'Disponible'}
+                            </span>
+                          )}
                         </div>
                       </div>
-
-                      <div className="text-right">
-                        {isCurrent ? (
-                          <span className="text-[10px] font-bold text-emerald-500 flex items-center gap-1">
-                            <Check className="w-3.5 h-3.5" /> Actuel
-                          </span>
-                        ) : alreadyHasOtherDriver ? (
-                          <span className="text-[10px] text-amber-500 font-medium">
-                            Permutera {alreadyHasOtherDriver.name.split(' ')[0]}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                            Disponible
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
+                type="button"
                 onClick={() => setAssigningDriver(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
               >
-                {lang === 'ar' ? 'إغلاق' : 'Fermer'}
+                {lang === 'ar' ? 'إلغاء' : 'Annuler'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onAssignDriverVehicles) {
+                    onAssignDriverVehicles(
+                      assigningDriver.id,
+                      modalSelectedVehicleIds,
+                      modalActiveVehicleId
+                    );
+                  } else {
+                    onAssignDriver(assigningDriver.id, modalActiveVehicleId);
+                  }
+                  showToast(
+                    modalSelectedVehicleIds.length === 0
+                      ? lang === 'ar'
+                        ? 'تم إلغاء تعيين المركبات'
+                        : `${assigningDriver.name} placé en réserve`
+                      : lang === 'ar'
+                      ? `تم تحديث تعيين ${modalSelectedVehicleIds.length} مركبة للسائق`
+                      : `${modalSelectedVehicleIds.length} véhicule(s) affecté(s) à ${assigningDriver.name}`
+                  );
+                  setAssigningDriver(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer flex items-center gap-1.5"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  {lang === 'ar'
+                    ? `حفظ التخصيص (${modalSelectedVehicleIds.length})`
+                    : `Enregistrer l'affectation (${modalSelectedVehicleIds.length})`}
+                </span>
               </button>
             </div>
           </div>
@@ -1247,8 +1530,36 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
               </div>
             </div>
 
-            {/* License details & Medical */}
+            {/* License details, Organization & Assigned Vehicles */}
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 text-xs space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Département / Division :</span>
+                <span className="font-semibold text-right">
+                  {inspectingDriver.department} · {inspectingDriver.division || getDefaultDivisionForDepartment(inspectingDriver.department)}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-slate-400 shrink-0">Véhicules Affectés :</span>
+                <div className="flex flex-wrap justify-end gap-1">
+                  {getAssignedVehiclesForDriver(inspectingDriver).list.length > 0 ? (
+                    getAssignedVehiclesForDriver(inspectingDriver).list.map((v) => (
+                      <span
+                        key={v.id}
+                        className={`font-mono px-1.5 py-0.5 rounded text-[10px] border ${
+                          v.id === inspectingDriver.assignedVehicleId
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 font-bold'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {v.id === inspectingDriver.assignedVehicleId ? '★ ' : ''}
+                        {v.plateCode} ({v.brand})
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-amber-500">Aucun (En réserve)</span>
+                  )}
+                </div>
+              </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">Permis de Conduire :</span>
                 <span className="font-mono font-bold">{inspectingDriver.licenseNumber} ({inspectingDriver.licenseCategory})</span>
@@ -1395,33 +1706,80 @@ export const DriverManagementView: React.FC<DriverManagementViewProps> = ({
                 />
               </div>
 
-              {/* Department */}
-              <div className="col-span-2">
+              {/* Department & Cascading Division */}
+              <div>
                 <label className="block text-slate-500 dark:text-slate-400 font-medium mb-1">
-                  {lang === 'ar' ? 'القسم / فرع التشغيل' : 'Division / Département'}
+                  {lang === 'ar' ? 'الإدارة / المصلحة' : 'Département'}
                 </label>
                 <select
                   value={formData.department || ''}
-                  onChange={(e) => setFormData({ ...formData, department: e.target.value })}
+                  onChange={(e) => {
+                    const nextDept = e.target.value;
+                    setFormData({
+                      ...formData,
+                      department: nextDept,
+                      division: getDefaultDivisionForDepartment(nextDept),
+                    });
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 outline-none focus:border-emerald-500"
                 >
-                  <option value="Direction Flotte Poids Lourds">Direction Flotte Poids Lourds</option>
-                  <option value="Direction Flotte Frigorifique">Direction Flotte Frigorifique</option>
-                  <option value="Direction Flotte Vrac">Direction Flotte Vrac</option>
-                  <option value="Supervision & Coordination">Supervision & Coordination</option>
-                  <option value="Messagerie & Courrier Express">Messagerie & Courrier Express</option>
-                  <option value="Maintenance & Dépannage Rapide">Maintenance & Dépannage Rapide</option>
+                  {Array.from(
+                    new Set([
+                      ...Object.keys(DEPARTMENT_DIVISIONS_MAP),
+                      ...(formData.department ? [formData.department] : []),
+                    ])
+                  ).map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
                 </select>
               </div>
 
-              {/* Assigned Vehicle */}
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 font-medium mb-1">
+                  {lang === 'ar' ? 'القسم الفرعي' : 'Division'}
+                </label>
+                <select
+                  value={
+                    formData.division ||
+                    getDefaultDivisionForDepartment(
+                      formData.department || 'Direction Flotte Poids Lourds'
+                    )
+                  }
+                  onChange={(e) => setFormData({ ...formData, division: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 outline-none focus:border-emerald-500"
+                >
+                  {getDivisionsForDepartment(
+                    formData.department || 'Direction Flotte Poids Lourds'
+                  ).map((div) => (
+                    <option key={div} value={div}>
+                      {div}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Assigned Primary Vehicle */}
               <div className="col-span-2">
                 <label className="block text-slate-500 dark:text-slate-400 font-medium mb-1">
-                  {lang === 'ar' ? 'المركبة المعينة أولياً (اختياري)' : 'Affecter immédiatement à un véhicule (Optionnel)'}
+                  {lang === 'ar' ? 'المركبة النشطة الأساسية (يمكن إضافة مركبات أخرى من زر التعيين)' : 'Véhicule Actif Principal (Multi-affectation via bouton Gérer)'}
                 </label>
                 <select
                   value={formData.assignedVehicleId || ''}
-                  onChange={(e) => setFormData({ ...formData, assignedVehicleId: e.target.value || undefined })}
+                  onChange={(e) => {
+                    const val = e.target.value || undefined;
+                    const existing = Array.isArray(formData.assignedVehicleIds)
+                      ? formData.assignedVehicleIds
+                      : [];
+                    setFormData({
+                      ...formData,
+                      assignedVehicleId: val,
+                      assignedVehicleIds: val
+                        ? Array.from(new Set([val, ...existing]))
+                        : existing,
+                    });
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 outline-none focus:border-emerald-500 font-mono"
                 >
                   <option value="">{lang === 'ar' ? '-- بدون مركبة (في الاحتياط) --' : '-- Aucun (Disponible en réserve) --'}</option>

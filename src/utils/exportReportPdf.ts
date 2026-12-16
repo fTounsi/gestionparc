@@ -1,7 +1,11 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Vehicle, AlertNotification, UserRole } from '../types/fleet';
+import { Vehicle, AlertNotification, UserRole, Driver } from '../types/fleet';
 import { Language } from '../i18n/translations';
+import {
+  getDefaultDivisionForDepartment,
+  getDriverAssignedVehicleIds,
+} from './fleetOrganization';
 
 export interface PeriodTrendItem {
   periodLabel: string;
@@ -13,13 +17,34 @@ export interface PeriodTrendItem {
   avgEfficiency: string;
 }
 
+export type ExportScope = 'all' | 'fleet' | 'logs';
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  vehiclePlate: string;
+  vehicleModel: string;
+  department: string;
+  division: string;
+  driverName: string;
+  eventType: string;
+  severity: 'critical' | 'warning' | 'info' | 'nominal';
+  description: string;
+  location: string;
+  speedKmH: number;
+  statusLabel: string;
+}
+
 export interface ExportReportData {
   vehicles: Vehicle[];
   alerts: AlertNotification[];
+  drivers?: Driver[];
   currentRole: UserRole;
   lang: Language;
   dateRange: 'today' | 'week' | 'month';
   selectedDept: string;
+  selectedDivision?: string;
+  selectedDriverName?: string;
   totalKmToday: number;
   totalFuelLiters: number;
   activeCount: number;
@@ -29,14 +54,378 @@ export interface ExportReportData {
   peakDayLabel?: string;
   peakDayRate?: number;
   trendData?: PeriodTrendItem[];
+  exportScope?: ExportScope;
+  activityLogs?: ActivityLogEntry[];
 }
 
 /**
- * Generates and downloads a consolidated fleet utilization PDF report using jsPDF and jspdf-autotable.
+ * Builds a structured chronological list of fleet activity logs combining active alerts
+ * and vehicle operational telemetry logs for reporting and export (CSV / PDF).
+ */
+export function buildFleetActivityLogs(
+  vehicles: Vehicle[],
+  alerts: AlertNotification[],
+  lang: Language = 'fr'
+): ActivityLogEntry[] {
+  const vehicleMap = new Map<string, Vehicle>();
+  vehicles.forEach((v) => vehicleMap.set(v.id, v));
+
+  const logs: ActivityLogEntry[] = [];
+
+  // 1. Include all relevant alert notifications for the filtered vehicles
+  alerts
+    .filter((a) => vehicleMap.has(a.vehicleId))
+    .forEach((a) => {
+      const v = vehicleMap.get(a.vehicleId)!;
+      const typeMapFr: Record<string, string> = {
+        overspeed: 'Excès de vitesse',
+        geofence_exit: 'Sortie de zone (Géofence)',
+        geofence_entry: 'Entrée en zone (Géofence)',
+        off_hours: 'Circulation hors horaires',
+        prolonged_stop: 'Arrêt prolongé',
+        power_cut: 'Coupure alimentation GPS',
+        immobilizer_engaged: 'Anti-démarrage activé',
+        maintenance_due: 'Échéance maintenance',
+        rse_fatigue: 'Temps de conduite RSE',
+      };
+      const eventLabel =
+        lang === 'ar'
+          ? a.titleAr || a.type
+          : typeMapFr[a.type] || a.title || a.type;
+
+      logs.push({
+        id: `LOG-ALT-${a.id}`,
+        timestamp: a.timestamp,
+        vehiclePlate: v.plate,
+        vehicleModel: `${v.brand} ${v.model}`,
+        department: v.department,
+        division: v.division || getDefaultDivisionForDepartment(v.department),
+        driverName: v.assignedDriver?.name || (lang === 'ar' ? 'غير معين' : 'Non assigné'),
+        eventType: eventLabel,
+        severity: a.severity,
+        description: lang === 'ar' ? a.messageAr : a.message,
+        location: `${v.currentLocationName} (${a.latitude.toFixed(4)}, ${a.longitude.toFixed(4)})`,
+        speedKmH: a.speed ?? v.speedKmH,
+        statusLabel: a.acknowledged
+          ? lang === 'ar'
+            ? 'تمت المعالجة'
+            : 'Acquitté'
+          : lang === 'ar'
+          ? 'نشط / قيد المتابعة'
+          : 'Actif / Non acquitté',
+      });
+    });
+
+  // 2. Include operational telemetry check-in logs for each vehicle in the filtered fleet
+  vehicles.forEach((v, idx) => {
+    const statusEventFr =
+      v.status === 'active'
+        ? 'Mission en cours (Télémétrie GPS)'
+        : v.status === 'idle'
+        ? 'Ralenti moteur prolongé'
+        : v.status === 'maintenance'
+        ? 'Immobilisation atelier / Maintenance'
+        : v.status === 'offline'
+        ? 'Perte de signal balise GPS'
+        : 'Stationnement dépôt sécurisé';
+
+    const statusEventAr =
+      v.status === 'active'
+        ? 'مهمة جارية (تتبع GPS)'
+        : v.status === 'idle'
+        ? 'توقف بمحرك مشتغل'
+        : v.status === 'maintenance'
+        ? 'صيانة بالورشة'
+        : v.status === 'offline'
+        ? 'انقطاع إشارة GPS'
+        : 'توقف بالمستودع';
+
+    const descFr =
+      v.status === 'active'
+        ? `Trajet actif vers ${v.currentLocationName} — Vitesse ${v.speedKmH} km/h, Carburant ${v.fuelLevelPct}%, Odomètre ${v.odometerKm.toLocaleString()} km`
+        : v.status === 'idle'
+        ? `Véhicule à l'arrêt moteur tournant à ${v.currentLocationName} — Batterie ${v.batteryVoltage}V, Carburant ${v.fuelLevelPct}%`
+        : `Dernière position enregistrée à ${v.currentLocationName} — Kilométrage jour ${v.todayDistanceKm} km (Total ${v.odometerKm.toLocaleString()} km)`;
+
+    const descAr =
+      v.status === 'active'
+        ? `رحلة نشطة في ${v.currentLocationName} — السرعة ${v.speedKmH} كم/س، الوقود ${v.fuelLevelPct}%`
+        : `آخر موقع مسجل في ${v.currentLocationName} — المسافة اليومية ${v.todayDistanceKm} كم`;
+
+    logs.push({
+      id: `LOG-TEL-${v.id}-${idx + 1}`,
+      timestamp: v.lastUpdate || `${String(8 + (idx % 10)).padStart(2, '0')}:${String((idx * 13) % 60).padStart(2, '0')}`,
+      vehiclePlate: v.plate,
+      vehicleModel: `${v.brand} ${v.model}`,
+      department: v.department,
+      division: v.division || getDefaultDivisionForDepartment(v.department),
+      driverName: v.assignedDriver?.name || (lang === 'ar' ? 'غير معين' : 'Non assigné'),
+      eventType: lang === 'ar' ? statusEventAr : statusEventFr,
+      severity: v.status === 'offline' ? 'warning' : 'nominal',
+      description: lang === 'ar' ? descAr : descFr,
+      location: `${v.currentLocationName} (${v.latitude.toFixed(4)}, ${v.longitude.toFixed(4)})`,
+      speedKmH: v.speedKmH,
+      statusLabel:
+        v.status === 'active'
+          ? lang === 'ar'
+            ? 'في حركة'
+            : 'En circulation'
+          : v.status === 'idle'
+          ? lang === 'ar'
+            ? 'خامل'
+            : 'Ralenti'
+          : lang === 'ar'
+          ? 'متوقف'
+          : 'Conforme',
+    });
+  });
+
+  return logs;
+}
+
+/**
+ * Generates and downloads a UTF-8 CSV file (with BOM for Excel compatibility) containing
+ * the Fleet Report, the Activity Logs, or both consolidated together.
+ */
+export function exportFleetAndLogsCsv(data: ExportReportData): string {
+  const scope: ExportScope = data.exportScope || 'all';
+  const now = new Date();
+  const dateStr = now.toISOString().slice(0, 10);
+  const safeDept = data.selectedDept.replace(/[^a-zA-Z0-9]/g, '_');
+
+  const logs =
+    data.activityLogs || buildFleetActivityLogs(data.vehicles, data.alerts, data.lang);
+
+  const escapeCsv = (val: string | number | undefined | null): string => {
+    const str = String(val ?? '').replace(/"/g, '""');
+    return `"${str}"`;
+  };
+
+  const sections: string[] = [];
+
+  // Header metadata block
+  const divisionFilterLabel =
+    !data.selectedDivision || data.selectedDivision === 'all'
+      ? 'Toutes les divisions'
+      : data.selectedDivision;
+  const driverFilterLabel =
+    !data.selectedDriverName || data.selectedDriverName === 'all'
+      ? 'Tous les chauffeurs'
+      : data.selectedDriverName;
+
+  sections.push(
+    [
+      escapeCsv('FLOTTEMAESTRO - EXPORT OFFICIEL RAPPORTS DE FLOTTE & LOGS D\'ACTIVITÉ'),
+      escapeCsv(`Date export: ${dateStr}`),
+      escapeCsv(`Période: ${data.dateRange}`),
+      escapeCsv(`Département: ${data.selectedDept === 'all' ? 'Tous les départements' : data.selectedDept}`),
+      escapeCsv(`Division: ${divisionFilterLabel}`),
+      escapeCsv(`Chauffeur: ${driverFilterLabel}`),
+      escapeCsv(`Opérateur: ${data.currentRole.toUpperCase()}`),
+    ].join(',')
+  );
+  sections.push('');
+
+  if (scope === 'all' || scope === 'fleet') {
+    sections.push(escapeCsv('=== 1. RAPPORT DE FLOTTE (ÉTAT & TÉLÉMÉTRIE DES VÉHICULES) ==='));
+    sections.push(
+      [
+        'Immatriculation',
+        'Code_Plaque',
+        'Marque',
+        'Modele',
+        'Departement',
+        'Division',
+        'Conducteur',
+        'Telephone_Conducteur',
+        'Statut',
+        'Vitesse_Actuelle_KmH',
+        'Distance_Periode_Km',
+        'Kilometrage_Odometer_Km',
+        'Niveau_Carburant_Pct',
+        'Carburant_Estime_L',
+        'Localisation_Actuelle',
+        'Latitude',
+        'Longitude',
+        'Derniere_Mise_A_Jour',
+        'Nombre_Alertes',
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+
+    const periodFactor = data.dateRange === 'today' ? 1 : data.dateRange === 'week' ? 5.2 : 22;
+
+    data.vehicles.forEach((v) => {
+      const vAlertsCount = data.alerts.filter((a) => a.vehicleId === v.id).length;
+      const periodKm = Math.round(((v.odometerKm % 200) + 50) * periodFactor);
+      const periodFuel = (periodKm * 0.08).toFixed(1);
+      const division = v.division || getDefaultDivisionForDepartment(v.department);
+
+      sections.push(
+        [
+          v.plate,
+          v.plateCode,
+          v.brand,
+          v.model,
+          v.department,
+          division,
+          v.assignedDriver?.name || 'Non assigné',
+          v.assignedDriver?.phone || 'N/A',
+          v.status,
+          v.speedKmH,
+          periodKm,
+          v.odometerKm,
+          `${v.fuelLevelPct}%`,
+          periodFuel,
+          v.currentLocationName,
+          v.latitude.toFixed(5),
+          v.longitude.toFixed(5),
+          v.lastUpdate,
+          vAlertsCount,
+        ]
+          .map(escapeCsv)
+          .join(',')
+      );
+    });
+
+    sections.push('');
+
+    // Division breakdown in CSV
+    const divisionBuckets = new Map<string, { dept: string; div: string; vehs: Vehicle[] }>();
+    data.vehicles.forEach((v) => {
+      const div = v.division || getDefaultDivisionForDepartment(v.department);
+      const key = `${v.department}::${div}`;
+      const existing = divisionBuckets.get(key) || { dept: v.department, div, vehs: [] };
+      existing.vehs.push(v);
+      divisionBuckets.set(key, existing);
+    });
+
+    if (divisionBuckets.size > 0) {
+      sections.push(escapeCsv('=== 1B. SYNTHÈSE PAR DÉPARTEMENT & DIVISION ==='));
+      sections.push(
+        ['Departement', 'Division', 'Nb_Vehicules', 'Actifs', 'Distance_Periode_Km', 'Carburant_Estime_L', 'Alertes']
+          .map(escapeCsv)
+          .join(',')
+      );
+      divisionBuckets.forEach(({ dept, div, vehs }) => {
+        const km = Math.round(vehs.reduce((acc, v) => acc + ((v.odometerKm % 200) + 50), 0) * periodFactor);
+        const fuel = (km * 0.078).toFixed(1);
+        const active = vehs.filter((v) => v.status === 'active').length;
+        const alertCount = data.alerts.filter((a) => vehs.some((v) => v.id === a.vehicleId)).length;
+        sections.push([dept, div, vehs.length, active, km, fuel, alertCount].map(escapeCsv).join(','));
+      });
+      sections.push('');
+    }
+
+    // Driver breakdown in CSV
+    if (data.drivers && data.drivers.length > 0) {
+      sections.push(escapeCsv('=== 1C. SYNTHÈSE PAR CHAUFFEUR ==='));
+      sections.push(
+        ['Chauffeur', 'CIN', 'Departement', 'Division', 'Vehicules_Affectes', 'Eco_Score', 'Conso_L100km', 'Distance_Km', 'Alertes']
+          .map(escapeCsv)
+          .join(',')
+      );
+      const filteredVehIds = new Set(data.vehicles.map((v) => v.id));
+      data.drivers.forEach((d) => {
+        const assignedIds = getDriverAssignedVehicleIds(d).filter((id) => filteredVehIds.has(id));
+        if (assignedIds.length === 0 && data.selectedDept !== 'all') return;
+        const plates = data.vehicles
+          .filter((v) => assignedIds.includes(v.id))
+          .map((v) => v.plateCode)
+          .join(' | ');
+        const drvAlerts = data.alerts.filter((a) => assignedIds.includes(a.vehicleId)).length;
+        sections.push(
+          [
+            d.name,
+            d.cin,
+            d.department,
+            d.division || getDefaultDivisionForDepartment(d.department),
+            plates || 'Aucun',
+            d.ecoScore,
+            d.fuelEfficiencyL100km,
+            d.totalDistanceKm,
+            drvAlerts,
+          ]
+            .map(escapeCsv)
+            .join(',')
+        );
+      });
+      sections.push('');
+    }
+  }
+
+  if (scope === 'all' || scope === 'logs') {
+    sections.push(escapeCsv('=== 2. JOURNAL DES LOGS D\'ACTIVITÉ & ÉVÉNEMENTS TÉLÉMATIQUES ==='));
+    sections.push(
+      [
+        'ID_Log',
+        'Horodatage',
+        'Immatriculation',
+        'Vehicule',
+        'Departement',
+        'Division',
+        'Conducteur',
+        'Type_Evenement',
+        'Severite',
+        'Description_Detaillee',
+        'Position_GPS',
+        'Vitesse_KmH',
+        'Statut_Traitement',
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+
+    logs.forEach((log) => {
+      sections.push(
+        [
+          log.id,
+          log.timestamp,
+          log.vehiclePlate,
+          log.vehicleModel,
+          log.department,
+          log.division,
+          log.driverName,
+          log.eventType,
+          log.severity.toUpperCase(),
+          log.description,
+          log.location,
+          log.speedKmH,
+          log.statusLabel,
+        ]
+          .map(escapeCsv)
+          .join(',')
+      );
+    });
+  }
+
+  const csvString = '\uFEFF' + sections.join('\n');
+  const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+
+  const scopeSlug =
+    scope === 'fleet' ? 'Rapport_Flotte' : scope === 'logs' ? 'Logs_Activite' : 'Rapport_Flotte_et_Logs_Activite';
+  const filename = `${scopeSlug}_${safeDept}_${data.dateRange}_${dateStr}.csv`;
+
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+
+  return filename;
+}
+
+/**
+ * Generates and downloads a consolidated fleet utilization and activity logs PDF report using jsPDF and jspdf-autotable.
  * Includes executive KPIs, chronological utilization trends, departmental breakdown, individual vehicle telemetry,
- * efficiency observations, and formal audit certification.
+ * activity logs journal, efficiency observations, and formal audit certification.
  */
 export function exportConsolidatedFleetPdf(data: ExportReportData): string {
+  const scope: ExportScope = data.exportScope || 'all';
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -63,12 +452,22 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
 
   const deptLabel =
     data.selectedDept === 'all'
-      ? (data.lang === 'fr' ? 'Toutes les directions' : data.lang === 'ar' ? 'جميع المصالح' : 'All Departments')
+      ? (data.lang === 'fr' ? 'Tous départements' : data.lang === 'ar' ? 'جميع الإدارات' : 'All Departments')
       : data.selectedDept;
+  const divisionLabel =
+    !data.selectedDivision || data.selectedDivision === 'all'
+      ? (data.lang === 'fr' ? 'Toutes divisions' : data.lang === 'ar' ? 'جميع الأقسام' : 'All Divisions')
+      : data.selectedDivision;
+  const driverLabel =
+    !data.selectedDriverName || data.selectedDriverName === 'all'
+      ? (data.lang === 'fr' ? 'Tous chauffeurs' : data.lang === 'ar' ? 'جميع السائقين' : 'All Drivers')
+      : data.selectedDriverName;
 
   const filteredVehicleIds = new Set(data.vehicles.map((v) => v.id));
   const relevantAlerts = data.alerts.filter((a) => filteredVehicleIds.has(a.vehicleId));
   const criticalAlertsCount = relevantAlerts.filter((a) => a.severity === 'critical').length;
+  const activityLogs =
+    data.activityLogs || buildFleetActivityLogs(data.vehicles, data.alerts, data.lang);
 
   // Compute period totals
   const totalFleetUnits = data.vehicles.length;
@@ -152,13 +551,19 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(15, 23, 42);
-  doc.text("RAPPORT CONSOLIDÉ D'UTILISATION DE LA FLOTTE", 14, 33);
+  const docTitle =
+    scope === 'logs'
+      ? "JOURNAL D'AUDIT DES LOGS D'ACTIVITÉ & ALERTES TÉLÉMATIQUES"
+      : scope === 'fleet'
+      ? "RAPPORT D'ÉTAT & D'UTILISATION DE LA FLOTTE"
+      : "RAPPORT CONSOLIDÉ DE FLOTTE & JOURNAL DES LOGS D'ACTIVITÉ";
+  doc.text(docTitle, 14, 33);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(7.8);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `Période d'analyse : ${dateRangeLabel}   |   Périmètre : ${deptLabel}   |   Total flotte : ${totalFleetUnits} unités (${data.activeCount} en circulation)`,
+    `Période : ${dateRangeLabel}  |  Dépt : ${deptLabel}  |  Division : ${divisionLabel}  |  Chauffeur : ${driverLabel}`,
     14,
     38
   );
@@ -190,9 +595,9 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
       color: [245, 158, 11], // Amber
     },
     {
-      label: "SÛRETÉ & ALERTES",
-      value: `${relevantAlerts.length} alerte(s)`,
-      sub: `${criticalAlertsCount} critique(s) • ${data.activeCount}/${totalFleetUnits} actifs`,
+      label: "LOGS & ALERTES",
+      value: `${activityLogs.length} entrées`,
+      sub: `${criticalAlertsCount} alerte(s) critique(s) • ${data.activeCount}/${totalFleetUnits} actifs`,
       color: criticalAlertsCount > 0 ? [239, 68, 68] : [16, 185, 129], // Rose or Emerald
     },
   ];
@@ -231,111 +636,46 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
 
   let currentY = 66;
 
-  // 5. Table 1: Chronological Utilization Breakdown
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text("1. Évolution Chronologique de l'Utilisation & Télématique", 14, currentY);
-
-  const trendTableBody = trendItems.map((item) => {
-    const chargeLevel =
-      item.utilizationRate >= 85
-        ? 'Haute intensité'
-        : item.utilizationRate >= 70
-        ? 'Activité nominale'
-        : item.utilizationRate >= 40
-        ? 'Modérée'
-        : 'Basse (Off-peak)';
-
-    return [
-      item.dayFull ? `${item.periodLabel} (${item.dayFull})` : item.periodLabel,
-      `${item.activeVehicles} unités`,
-      `${item.utilizationRate}%`,
-      `${item.totalKm.toLocaleString()} km`,
-      `${item.fuelConsumption.toLocaleString()} L`,
-      `${item.avgEfficiency} L/100km`,
-      chargeLevel,
-    ];
-  });
-
-  autoTable(doc, {
-    startY: currentY + 2.5,
-    head: [[
-      'Période / Intervalle',
-      'Unités Mobilisées',
-      'Taux d’Utilisation',
-      'Distance Cumulée',
-      'Carburant Estimé',
-      'Efficacité Moy.',
-      'Régime d’Activité'
-    ]],
-    body: trendTableBody,
-    theme: 'grid',
-    styles: {
-      font: 'helvetica',
-      fontSize: 7.5,
-      cellPadding: 1.8,
-      textColor: [30, 41, 59],
-      lineColor: [226, 232, 240],
-      lineWidth: 0.2,
-    },
-    headStyles: {
-      fillColor: [15, 23, 42], // Slate 900
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 7.5,
-    },
-    columnStyles: {
-      0: { fontStyle: 'bold' },
-      2: { halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
-      3: { halign: 'right' },
-      4: { halign: 'right' },
-      5: { halign: 'center' },
-    },
-    alternateRowStyles: {
-      fillColor: [248, 250, 252],
-    },
-    margin: { left: 14, right: 14 },
-  });
-
-  currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 45;
-
-  // 6. Table 2: Department Consolidation
-  const departments = Array.from(new Set(data.vehicles.map((v) => v.department)));
-  if (data.selectedDept === 'all' && departments.length > 1) {
-    if (currentY > 230) {
-      doc.addPage();
-      currentY = 20;
-    }
-
+  if (scope === 'all' || scope === 'fleet') {
+    // 5. Table 1: Chronological Utilization Breakdown
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
-    doc.text("2. Synthèse Consolidée par Direction Opérationnelle", 14, currentY);
+    doc.text("1. Évolution Chronologique de l'Utilisation & Télématique", 14, currentY);
 
-    const deptTableBody = departments.map((dept) => {
-      const deptVehicles = data.vehicles.filter((v) => v.department === dept);
-      const deptActive = deptVehicles.filter((v) => v.status === 'active').length;
-      const deptRate = Math.round((deptActive / Math.max(1, deptVehicles.length)) * 100);
-      const deptKm = Math.round(deptVehicles.reduce((acc, v) => acc + (v.odometerKm % 300 + 45), 0) * (data.dateRange === 'today' ? 1 : data.dateRange === 'week' ? 5.4 : 22.5));
-      const deptFuel = Math.round(deptKm * 0.078);
-      const deptAlerts = data.alerts.filter((a) => deptVehicles.some((v) => v.id === a.vehicleId)).length;
+    const trendTableBody = trendItems.map((item) => {
+      const chargeLevel =
+        item.utilizationRate >= 85
+          ? 'Haute intensité'
+          : item.utilizationRate >= 70
+          ? 'Activité nominale'
+          : item.utilizationRate >= 40
+          ? 'Modérée'
+          : 'Basse (Off-peak)';
 
       return [
-        dept,
-        `${deptVehicles.length} véhicules`,
-        `${deptActive} en route`,
-        `${deptRate}%`,
-        `${deptKm.toLocaleString()} km`,
-        `${deptFuel.toLocaleString()} L`,
-        deptAlerts > 0 ? `${deptAlerts} alerte(s)` : '0 alerte (Conforme)',
+        item.dayFull ? `${item.periodLabel} (${item.dayFull})` : item.periodLabel,
+        `${item.activeVehicles} unités`,
+        `${item.utilizationRate}%`,
+        `${item.totalKm.toLocaleString()} km`,
+        `${item.fuelConsumption.toLocaleString()} L`,
+        `${item.avgEfficiency} L/100km`,
+        chargeLevel,
       ];
     });
 
     autoTable(doc, {
       startY: currentY + 2.5,
-      head: [['Direction', 'Effectif Alloué', 'En Mission', 'Taux d’Utilisation', 'Distance Consolidée', 'Carburant Total', 'Conformité & Alertes']],
-      body: deptTableBody,
+      head: [[
+        'Période / Intervalle',
+        'Unités Mobilisées',
+        'Taux d’Utilisation',
+        'Distance Cumulée',
+        'Carburant Estimé',
+        'Efficacité Moy.',
+        'Régime d’Activité'
+      ]],
+      body: trendTableBody,
       theme: 'grid',
       styles: {
         font: 'helvetica',
@@ -346,16 +686,17 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
         lineWidth: 0.2,
       },
       headStyles: {
-        fillColor: [30, 41, 59], // Slate 800
+        fillColor: [15, 23, 42], // Slate 900
         textColor: [255, 255, 255],
         fontStyle: 'bold',
         fontSize: 7.5,
       },
       columnStyles: {
         0: { fontStyle: 'bold' },
-        3: { halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
+        2: { halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
+        3: { halign: 'right' },
         4: { halign: 'right' },
-        5: { halign: 'right' },
+        5: { halign: 'center' },
       },
       alternateRowStyles: {
         fillColor: [248, 250, 252],
@@ -364,88 +705,305 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
     });
 
     currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 45;
+
+    // 6. Table 2: Department & Division Consolidation
+    const divisionGroupMap = new Map<string, { dept: string; div: string; vehs: Vehicle[] }>();
+    data.vehicles.forEach((v) => {
+      const div = v.division || getDefaultDivisionForDepartment(v.department);
+      const key = `${v.department}::${div}`;
+      const existing = divisionGroupMap.get(key) || { dept: v.department, div, vehs: [] };
+      existing.vehs.push(v);
+      divisionGroupMap.set(key, existing);
+    });
+
+    if (divisionGroupMap.size > 0) {
+      if (currentY > 225) {
+        doc.addPage();
+        currentY = 20;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text("2. Synthèse Consolidée par Département & Division", 14, currentY);
+
+      const deptTableBody = Array.from(divisionGroupMap.values()).map(({ dept, div, vehs }) => {
+        const deptActive = vehs.filter((v) => v.status === 'active').length;
+        const deptRate = Math.round((deptActive / Math.max(1, vehs.length)) * 100);
+        const deptKm = Math.round(
+          vehs.reduce((acc, v) => acc + ((v.odometerKm % 300) + 45), 0) *
+            (data.dateRange === 'today' ? 1 : data.dateRange === 'week' ? 5.4 : 22.5)
+        );
+        const deptFuel = Math.round(deptKm * 0.078);
+        const deptAlerts = data.alerts.filter((a) => vehs.some((v) => v.id === a.vehicleId)).length;
+
+        return [
+          dept,
+          div,
+          `${vehs.length} (${deptActive} actifs)`,
+          `${deptRate}%`,
+          `${deptKm.toLocaleString()} km`,
+          `${deptFuel.toLocaleString()} L`,
+          deptAlerts > 0 ? `${deptAlerts} alerte(s)` : 'Conforme',
+        ];
+      });
+
+      autoTable(doc, {
+        startY: currentY + 2.5,
+        head: [['Département', 'Division', 'Parc / Actifs', 'Utilisation', 'Distance', 'Carburant', 'Alertes']],
+        body: deptTableBody,
+        theme: 'grid',
+        styles: {
+          font: 'helvetica',
+          fontSize: 7.2,
+          cellPadding: 1.8,
+          textColor: [30, 41, 59],
+          lineColor: [226, 232, 240],
+          lineWidth: 0.2,
+        },
+        headStyles: {
+          fillColor: [30, 41, 59], // Slate 800
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 7.2,
+        },
+        columnStyles: {
+          0: { fontStyle: 'bold' },
+          3: { halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
+          4: { halign: 'right' },
+          5: { halign: 'right' },
+        },
+        alternateRowStyles: {
+          fillColor: [248, 250, 252],
+        },
+        margin: { left: 14, right: 14 },
+      });
+
+      currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 45;
+    }
+
+    // 6b. Driver Performance Summary Table (if drivers supplied)
+    if (data.drivers && data.drivers.length > 0) {
+      const driverRows = data.drivers
+        .map((d) => {
+          const assignedVehs = data.vehicles.filter((v) =>
+            getDriverAssignedVehicleIds(d).includes(v.id)
+          );
+          if (assignedVehs.length === 0 && (data.selectedDept !== 'all' || (data.selectedDivision && data.selectedDivision !== 'all') || (data.selectedDriverName && data.selectedDriverName !== 'all'))) {
+            return null;
+          }
+          const drvAlerts = data.alerts.filter((a) =>
+            assignedVehs.some((v) => v.id === a.vehicleId)
+          ).length;
+          return [
+            d.name,
+            `${d.department} / ${d.division || getDefaultDivisionForDepartment(d.department)}`,
+            assignedVehs.map((v) => v.plateCode).join(', ') || 'Réserve',
+            `${d.ecoScore}/100`,
+            `${d.fuelEfficiencyL100km} L/100`,
+            `${d.totalDistanceKm.toLocaleString()} km`,
+            drvAlerts > 0 ? `${drvAlerts} alerte(s)` : '0 alerte',
+          ];
+        })
+        .filter((row): row is string[] => row !== null);
+
+      if (driverRows.length > 0) {
+        if (currentY > 220) {
+          doc.addPage();
+          currentY = 20;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text("2B. Performance & Affectation par Chauffeur", 14, currentY);
+
+        autoTable(doc, {
+          startY: currentY + 2.5,
+          head: [['Chauffeur', 'Département / Division', 'Véhicules Affectés', 'Éco-Score', 'Conso.', 'Distance', 'Alertes']],
+          body: driverRows,
+          theme: 'grid',
+          styles: {
+            font: 'helvetica',
+            fontSize: 7,
+            cellPadding: 1.8,
+            textColor: [30, 41, 59],
+            lineColor: [226, 232, 240],
+            lineWidth: 0.2,
+          },
+          headStyles: {
+            fillColor: [6, 95, 70],
+            textColor: [255, 255, 255],
+            fontStyle: 'bold',
+            fontSize: 7,
+          },
+          columnStyles: {
+            0: { fontStyle: 'bold' },
+            3: { halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
+            4: { halign: 'right' },
+            5: { halign: 'right' },
+          },
+          alternateRowStyles: {
+            fillColor: [248, 250, 252],
+          },
+          margin: { left: 14, right: 14 },
+        });
+
+        currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 45;
+      }
+    }
+
+    // 7. Table 3: Individual Vehicle Utilization Inventory
+    if (currentY > 220) {
+      doc.addPage();
+      currentY = 20;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text("3. Relevé Consolidé par Véhicule (Télématique & Parc)", 14, currentY);
+
+    const vehicleTableBody = data.vehicles.map((v) => {
+      const vAlerts = data.alerts.filter((a) => a.vehicleId === v.id);
+      const periodFactor = data.dateRange === 'today' ? 1 : data.dateRange === 'week' ? 5.2 : 22;
+      const vehiclePeriodKm = Math.round(((v.odometerKm % 200) + 50) * periodFactor);
+      const vehiclePeriodFuel = Math.round(vehiclePeriodKm * 0.078);
+      const individualUtilPct = v.status === 'active' ? 88 : v.status === 'idle' ? 45 : 12;
+      const div = v.division || getDefaultDivisionForDepartment(v.department);
+
+      let statusLabel = 'À l’arrêt';
+      if (v.status === 'active') statusLabel = `En route (${v.speedKmH} km/h)`;
+      else if (v.status === 'idle') statusLabel = 'Ralenti moteur';
+      else if (v.status === 'offline') statusLabel = 'Hors ligne';
+
+      const alertsLabel = vAlerts.length > 0 ? `(! ${vAlerts.length})` : 'Conforme';
+
+      return [
+        v.plate,
+        `${v.brand} ${v.model}`,
+        `${v.department}\n${div}`,
+        v.assignedDriver?.name || 'Non assigné',
+        `${individualUtilPct}%`,
+        `${vehiclePeriodKm.toLocaleString()} km`,
+        `${vehiclePeriodFuel} L (${v.fuelLevelPct}%)`,
+        `${statusLabel} | ${alertsLabel}`,
+      ];
+    });
+
+    autoTable(doc, {
+      startY: currentY + 2.5,
+      head: [[
+        'Immatriculation',
+        'Marque & Modèle',
+        'Direction',
+        'Conducteur Assigné',
+        'Utilisation',
+        'Km Période',
+        'Carburant',
+        'Statut / Conformité'
+      ]],
+      body: vehicleTableBody,
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.5,
+        cellPadding: 2,
+        textColor: [30, 41, 59],
+        lineColor: [226, 232, 240],
+        lineWidth: 0.2,
+      },
+      headStyles: {
+        fillColor: [15, 23, 42], // Slate 900
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 7.5,
+      },
+      columnStyles: {
+        0: { fontStyle: 'bold', textColor: [15, 23, 42] },
+        4: { halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
+        5: { halign: 'right' },
+        6: { halign: 'right' },
+      },
+      alternateRowStyles: {
+        fillColor: [248, 250, 252],
+      },
+      margin: { left: 14, right: 14, bottom: 22 },
+    });
+
+    currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 45;
   }
 
-  // 7. Table 3: Individual Vehicle Utilization Inventory
-  if (currentY > 220) {
-    doc.addPage();
-    currentY = 20;
+  // 8. Table 4: Activity Logs & Telematics Events Journal
+  if (scope === 'all' || scope === 'logs') {
+    if (currentY > 215) {
+      doc.addPage();
+      currentY = 20;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    const logsSectionTitle =
+      scope === 'logs'
+        ? "1. Journal Complet des Logs d'Activité & Alertes Télématiques"
+        : "4. Journal des Logs d'Activité & Événements Télématiques";
+    doc.text(logsSectionTitle, 14, currentY);
+
+    const logsTableBody = activityLogs.map((log) => [
+      log.timestamp,
+      log.vehiclePlate,
+      log.driverName,
+      log.eventType,
+      log.severity.toUpperCase(),
+      log.location,
+      `${log.speedKmH} km/h`,
+      log.statusLabel,
+    ]);
+
+    autoTable(doc, {
+      startY: currentY + 2.5,
+      head: [[
+        'Horodatage',
+        'Véhicule',
+        'Conducteur',
+        'Événement / Log',
+        'Criticité',
+        'Localisation GPS',
+        'Vitesse',
+        'État'
+      ]],
+      body: logsTableBody,
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 7,
+        cellPadding: 1.8,
+        textColor: [30, 41, 59],
+        lineColor: [226, 232, 240],
+        lineWidth: 0.2,
+      },
+      headStyles: {
+        fillColor: [6, 78, 59], // Emerald 950
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 7.2,
+      },
+      columnStyles: {
+        0: { fontStyle: 'bold' },
+        1: { fontStyle: 'bold', textColor: [15, 23, 42] },
+        4: { halign: 'center', fontStyle: 'bold' },
+        6: { halign: 'right' },
+      },
+      alternateRowStyles: {
+        fillColor: [248, 250, 252],
+      },
+      margin: { left: 14, right: 14, bottom: 22 },
+    });
+
+    currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 45;
   }
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text("3. Relevé Consolidé par Véhicule (Télématique & Parc)", 14, currentY);
-
-  const vehicleTableBody = data.vehicles.map((v) => {
-    const vAlerts = data.alerts.filter((a) => a.vehicleId === v.id);
-    const periodFactor = data.dateRange === 'today' ? 1 : data.dateRange === 'week' ? 5.2 : 22;
-    const vehiclePeriodKm = Math.round(((v.odometerKm % 200) + 50) * periodFactor);
-    const vehiclePeriodFuel = Math.round(vehiclePeriodKm * 0.078);
-    const individualUtilPct = v.status === 'active' ? 88 : v.status === 'idle' ? 45 : 12;
-
-    let statusLabel = 'À l’arrêt';
-    if (v.status === 'active') statusLabel = `En route (${v.speedKmH} km/h)`;
-    else if (v.status === 'idle') statusLabel = 'Ralenti moteur';
-    else if (v.status === 'offline') statusLabel = 'Hors ligne';
-
-    const alertsLabel = vAlerts.length > 0 ? `(! ${vAlerts.length})` : 'Conforme';
-
-    return [
-      v.plate,
-      `${v.brand} ${v.model}`,
-      v.department,
-      v.assignedDriver?.name || 'Non assigné',
-      `${individualUtilPct}%`,
-      `${vehiclePeriodKm.toLocaleString()} km`,
-      `${vehiclePeriodFuel} L (${v.fuelLevelPct}%)`,
-      `${statusLabel} | ${alertsLabel}`,
-    ];
-  });
-
-  autoTable(doc, {
-    startY: currentY + 2.5,
-    head: [[
-      'Immatriculation',
-      'Marque & Modèle',
-      'Direction',
-      'Conducteur Assigné',
-      'Utilisation',
-      'Km Période',
-      'Carburant',
-      'Statut / Conformité'
-    ]],
-    body: vehicleTableBody,
-    theme: 'grid',
-    styles: {
-      font: 'helvetica',
-      fontSize: 7.5,
-      cellPadding: 2,
-      textColor: [30, 41, 59],
-      lineColor: [226, 232, 240],
-      lineWidth: 0.2,
-    },
-    headStyles: {
-      fillColor: [15, 23, 42], // Slate 900
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 7.5,
-    },
-    columnStyles: {
-      0: { fontStyle: 'bold', textColor: [15, 23, 42] },
-      4: { halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
-      5: { halign: 'right' },
-      6: { halign: 'right' },
-    },
-    alternateRowStyles: {
-      fillColor: [248, 250, 252],
-    },
-    margin: { left: 14, right: 14, bottom: 22 },
-  });
-
-  currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 45;
-
-  // 8. Synthesis & Recommendations Section
+  // 9. Synthesis & Recommendations Section
   if (currentY > 215) {
     doc.addPage();
     currentY = 20;
@@ -459,7 +1017,7 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text("4. Observations Clés & Recommandations d'Efficacité Énergétique", 18, currentY + 5.5);
+  doc.text("Synthèse Opérationnelle & Conformité Télématique", 18, currentY + 5.5);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.2);
@@ -470,7 +1028,7 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
     currentY + 11.5
   );
   doc.text(
-    `• Éco-conduite & Ralentis : La corrélation kilométrique indique une économie potentielle de ~9.2% de carburant par la réduction des temps de ralenti moteur.`,
+    `• Traçabilité des logs d'activité : ${activityLogs.length} événements télématiques et alertes horodatés enregistrés.`,
     18,
     currentY + 16.5
   );
@@ -487,7 +1045,7 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
 
   currentY += 36;
 
-  // 9. Signatures and Official Certification
+  // 10. Signatures and Official Certification
   if (currentY > 245) {
     doc.addPage();
     currentY = 20;
@@ -527,7 +1085,7 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
   doc.text("Conformité réglementaire CNDP & Charte d'utilisation", 113, currentY + 10);
   doc.text(`Réf. Certification : ISO-LOG-9001 | Sceau de Conformité Télématique`, 113, currentY + 15);
 
-  // 10. Running Footer on all pages
+  // 11. Running Footer on all pages
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
@@ -542,7 +1100,7 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
     doc.setFontSize(6.5);
     doc.setTextColor(148, 163, 184); // Slate 400
     doc.text(
-      'FLOTTEMAESTRO Telematics - Rapport Consolidé Officiel d\'Utilisation de la Flotte - Conforme CNDP & Traccar Core',
+      'FLOTTEMAESTRO Telematics - Rapport Officiel de Flotte & Journal d\'Activité - Conforme CNDP & Traccar Core',
       14,
       291
     );
@@ -555,9 +1113,15 @@ export function exportConsolidatedFleetPdf(data: ExportReportData): string {
     );
   }
 
-  // 11. Generate standardized filename and trigger browser download
+  // 12. Generate standardized filename and trigger browser download
   const safeDept = data.selectedDept.replace(/[^a-zA-Z0-9]/g, '_');
-  const filename = `Rapport_Consolide_Utilisation_Flotte_${safeDept}_${data.dateRange}_${now.toISOString().slice(0, 10)}.pdf`;
+  const scopeSlug =
+    scope === 'fleet'
+      ? 'Rapport_Flotte'
+      : scope === 'logs'
+      ? 'Logs_Activite_Flotte'
+      : 'Rapport_Consolide_Flotte_et_Logs';
+  const filename = `${scopeSlug}_${safeDept}_${data.dateRange}_${now.toISOString().slice(0, 10)}.pdf`;
   doc.save(filename);
 
   return filename;

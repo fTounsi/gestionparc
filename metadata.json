@@ -1,5 +1,5 @@
 {
-  "name": "TrakMaroc - Plateforme de Gestion de Flotte GPS",
+  "name": "FlotteMaestro - Plateforme de Gestion de Flotte GPS",
   "description": "Plateforme centralisée de gestion de flotte et géolocalisation GPS pour l'Administration publique marocaine. Suivi en temps réel, gestion multi-rôles, bilingue FR/AR.",
   "requestFramePermissions": [],
   "majorCapabilities": [

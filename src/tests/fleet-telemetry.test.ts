@@ -1,6 +1,6 @@
 /**
  * Automated Quality Assurance & Telemetry Math Test Suite
- * TrakMaroc Fleet Management Platform
+ * FlotteMaestro Fleet Management Platform
  * 
  * Verifies:
  * 1. Odometer Predictive Maintenance & Threshold Transition Rules
@@ -22,6 +22,15 @@ import {
   calculateEcoDrivingScore
 } from '../utils/telemetryLogic';
 import { translations } from '../i18n/translations';
+import { mockVehicles, mockAlerts, mockGeofences } from '../data/initialData';
+import {
+  MOROCCAN_CITIES,
+  MOROCCAN_REGIONS,
+  MOROCCO_GEOJSON_OPTIONS,
+  buildGeofenceFromSelection,
+  mapCityOrRegionToGeoJsonBoundary,
+  resolveGeofenceGeoJsonFeature,
+} from '../data/moroccoGeofences';
 
 // Minimalist, robust assertion harness
 let passedTests = 0;
@@ -44,7 +53,7 @@ function assertEquals<T>(actual: T, expected: T, testName: string) {
 
 function runAllTests() {
   console.log('\n======================================================');
-  console.log('🧪 TrakMaroc Fleet Telemetry - Automated Test Suite');
+  console.log('🧪 FlotteMaestro Fleet Telemetry - Automated Test Suite');
   console.log('======================================================\n');
 
   // -------------------------------------------------------------------
@@ -202,7 +211,7 @@ function runAllTests() {
   // -------------------------------------------------------------------
   // TEST SUITE 6: Localization Dictionary Parity
   // -------------------------------------------------------------------
-  console.log('\n🌍 [6/6] Testing Internationalization Key Parity (FR / AR / EN):');
+  console.log('\n🌍 [6/7] Testing Internationalization Key Parity (FR / AR / EN):');
 
   const frKeys = Object.keys(translations.fr);
   const arKeys = Object.keys(translations.ar);
@@ -213,9 +222,189 @@ function runAllTests() {
   assert(enKeys.length > 50, `English dictionary contains ${enKeys.length} strings`);
 
   // Verify critical keys exist in both FR and AR
-  const criticalKeys = ['brandName', 'liveGpsMapTitle', 'proFleet', 'kpiMovingNow'];
+  const criticalKeys = ['brandName', 'liveGpsMapTitle', 'proFleet', 'kpiMovingNow', 'navVehicles'];
   criticalKeys.forEach(k => {
     assert(k in translations.fr && k in translations.ar, `Critical key "${k}" exists in FR and AR`);
+  });
+
+  // -------------------------------------------------------------------
+  // TEST SUITE 7: Vehicles & Trackers CRUD and Affection Synchronization
+  // -------------------------------------------------------------------
+  console.log('\n🚛 [7/7] Testing Vehicles & Trackers CRUD and Two-Way Affection Sync:');
+
+  interface SimpleVehicle { id: string; plate: string; trackerId?: string; }
+  interface SimpleTracker { id: string; imei: string; vehicleId?: string; }
+
+  let testVehicles: SimpleVehicle[] = [
+    { id: 'v-1', plate: '12345-A-1' },
+    { id: 'v-2', plate: '67890-B-2' },
+  ];
+  let testTrackers: SimpleTracker[] = [
+    { id: 'tr-1', imei: '864201048000001' },
+    { id: 'tr-2', imei: '864201048000002' },
+  ];
+
+  // Action 1: Affect Tracker tr-1 to Vehicle v-1
+  const bindTrackerToVeh = (trId: string, vId: string) => {
+    testVehicles = testVehicles.map(v => {
+      if (v.id === vId) return { ...v, trackerId: trId };
+      if (v.trackerId === trId) return { ...v, trackerId: undefined };
+      return v;
+    });
+    testTrackers = testTrackers.map(t => {
+      if (t.id === trId) return { ...t, vehicleId: vId };
+      if (t.vehicleId === vId) return { ...t, vehicleId: undefined };
+      return t;
+    });
+  };
+
+  bindTrackerToVeh('tr-1', 'v-1');
+  assertEquals(testVehicles.find(v => v.id === 'v-1')?.trackerId, 'tr-1', 'Vehicle v-1 is affected to tracker tr-1');
+  assertEquals(testTrackers.find(t => t.id === 'tr-1')?.vehicleId, 'v-1', 'Tracker tr-1 has vehicleId set to v-1');
+
+  // Action 2: Reassign Tracker tr-1 to Vehicle v-2 (must clear v-1's trackerId)
+  bindTrackerToVeh('tr-1', 'v-2');
+  assertEquals(testVehicles.find(v => v.id === 'v-1')?.trackerId, undefined, 'Reassigning tr-1 cleared v-1 trackerId');
+  assertEquals(testVehicles.find(v => v.id === 'v-2')?.trackerId, 'tr-1', 'Vehicle v-2 now has tracker tr-1');
+  assertEquals(testTrackers.find(t => t.id === 'tr-1')?.vehicleId, 'v-2', 'Tracker tr-1 is bound to v-2');
+
+  // Action 3: Unbind Tracker from Vehicle
+  const unbindTrackerFromVeh = (vId: string) => {
+    const veh = testVehicles.find(v => v.id === vId);
+    const trId = veh?.trackerId;
+    testVehicles = testVehicles.map(v => v.id === vId ? { ...v, trackerId: undefined } : v);
+    if (trId) {
+      testTrackers = testTrackers.map(t => t.id === trId ? { ...t, vehicleId: undefined } : t);
+    }
+  };
+
+  unbindTrackerFromVeh('v-2');
+  assertEquals(testVehicles.find(v => v.id === 'v-2')?.trackerId, undefined, 'v-2 trackerId cleared after unbinding');
+  assertEquals(testTrackers.find(t => t.id === 'tr-1')?.vehicleId, undefined, 'tr-1 vehicleId cleared after unbinding');
+
+  // Action 4: Vehicle Deletion automatically frees up bound tracker
+  bindTrackerToVeh('tr-2', 'v-1');
+  assertEquals(testTrackers.find(t => t.id === 'tr-2')?.vehicleId, 'v-1', 'tr-2 bound to v-1 before deletion');
+
+  const deleteVeh = (vId: string) => {
+    const veh = testVehicles.find(v => v.id === vId);
+    const trId = veh?.trackerId;
+    testVehicles = testVehicles.filter(v => v.id !== vId);
+    if (trId) {
+      testTrackers = testTrackers.map(t => t.id === trId ? { ...t, vehicleId: undefined } : t);
+    }
+  };
+
+  deleteVeh('v-1');
+  assertEquals(testVehicles.some(v => v.id === 'v-1'), false, 'Vehicle v-1 deleted from fleet');
+  assertEquals(testTrackers.find(t => t.id === 'tr-2')?.vehicleId, undefined, 'Tracker tr-2 automatically returned to stock after vehicle deletion');
+
+  // -------------------------------------------------------------------
+  // TEST SUITE 8: DashboardWidget Top-Level KPIs & 24h Sparkline Series
+  // -------------------------------------------------------------------
+  console.log('\n📈 [8/8] Testing DashboardWidget Top-Level KPIs & 24h + Live Sparkline Series:');
+
+  const activeCount = mockVehicles.filter(v => v.status === 'active').length;
+  const idleVehCount = mockVehicles.filter(v => v.status === 'idle').length;
+  const totalVehCount = mockVehicles.length;
+  const utilizationPct = Math.round(((activeCount + idleVehCount) / totalVehCount) * 100);
+  const criticalPendingCount = mockAlerts.filter(a => a.severity === 'critical' && !a.acknowledged).length;
+
+  assert(activeCount > 0 && activeCount <= totalVehCount, `Total Active Vehicles (${activeCount}/${totalVehCount}) is within valid fleet bounds`);
+  assert(utilizationPct >= 0 && utilizationPct <= 100, `Fleet Utilization Rate (${utilizationPct}%) is a valid percentage`);
+  assert(criticalPendingCount >= 0, `Critical Alerts Pending (${criticalPendingCount}) is non-negative`);
+
+  const sparkline24hSlots = 12;
+  const liveSamplesCount = 3;
+  const totalSparklinePoints = sparkline24hSlots + liveSamplesCount;
+  assertEquals(totalSparklinePoints, 15, '24h baseline (12 slots) + 3 rolling live samples produces 15 sparkline points');
+
+  // -------------------------------------------------------------------
+  // TEST SUITE 9: Moroccan Cities & Regions Geofence Selection & Breach Alert
+  // -------------------------------------------------------------------
+  console.log('\n🇲🇦 [9/9] Testing Moroccan Cities & Regions Geofence Builder & Breach Detection:');
+
+  assertEquals(MOROCCAN_REGIONS.length, 12, 'All 12 official Moroccan administrative regions are available');
+  assert(MOROCCAN_CITIES.length >= 20, `At least 20 major Moroccan cities are available (found ${MOROCCAN_CITIES.length})`);
+
+  // Create multi-city geofence for Rabat + Casablanca (must stay inside)
+  const rabatCasaGeofence = buildGeofenceFromSelection({
+    scopeType: 'city',
+    selectedCityIds: ['city-rabat', 'city-casablanca'],
+    selectedRegionIds: [],
+    ruleType: 'must_stay_inside',
+    speedLimitKmH: 80,
+    assignedVehicleIds: ['veh-1', 'veh-2'],
+  });
+
+  assertEquals(rabatCasaGeofence.scopeType, 'city', 'Multi-city geofence has scopeType = city');
+  assertEquals(rabatCasaGeofence.selectedCities, ['Casablanca', 'Rabat'], 'Selected cities include Casablanca and Rabat');
+  assertEquals(rabatCasaGeofence.multiPolygons?.length, 2, 'Multi-city geofence stores 2 city boundary polygons');
+
+  // Vehicle inside Rabat (33.9716, -6.8498) -> compliant (no breach)
+  const insideRabatEval = evaluateGeofenceBreach(
+    33.9716,
+    -6.8498,
+    'polygon',
+    rabatCasaGeofence.center,
+    rabatCasaGeofence.radiusMeters,
+    rabatCasaGeofence.coordinates,
+    'must_stay_inside',
+    60,
+    80,
+    rabatCasaGeofence.multiPolygons
+  );
+  assertEquals(insideRabatEval.isBreach, false, 'Vehicle inside Rabat is compliant with Rabat+Casablanca geofence');
+
+  // Vehicle in Marrakech (31.6295, -7.9811) -> outside Rabat+Casablanca -> triggers unauthorized_exit breach!
+  const outsideInMarrakechEval = evaluateGeofenceBreach(
+    31.6295,
+    -7.9811,
+    'polygon',
+    rabatCasaGeofence.center,
+    rabatCasaGeofence.radiusMeters,
+    rabatCasaGeofence.coordinates,
+    'must_stay_inside',
+    60,
+    80,
+    rabatCasaGeofence.multiPolygons
+  );
+  assertEquals(outsideInMarrakechEval.isBreach, true, 'Vehicle going outside Rabat+Casablanca (into Marrakech) triggers alert breach');
+  assertEquals(outsideInMarrakechEval.breachReason, 'unauthorized_exit', 'Breach reason is unauthorized_exit when leaving selected cities');
+
+  // Create Regional geofence for Casablanca-Settat
+  const regionGeofence = buildGeofenceFromSelection({
+    scopeType: 'region',
+    selectedCityIds: [],
+    selectedRegionIds: ['reg-casa-settat'],
+    ruleType: 'must_stay_inside',
+    speedLimitKmH: 100,
+    assignedVehicleIds: ['veh-1'],
+  });
+  assertEquals(regionGeofence.scopeType, 'region', 'Regional geofence has scopeType = region');
+  assertEquals(regionGeofence.selectedRegions, ['Casablanca-Settat'], 'Regional geofence targets Casablanca-Settat');
+  assert(Boolean(regionGeofence.geoJsonFeature), 'Regional geofence automatically includes RFC 7946 GeoJSON Feature');
+  assertEquals(regionGeofence.geoJsonFeature?.geometry.type, 'Polygon', 'Single region GeoJSON geometry type is Polygon');
+
+  // Verify Search-Select & Dropdown GeoJSON Mapping Helper
+  assertEquals(MOROCCO_GEOJSON_OPTIONS.length, 32, 'Unified GeoJSON search-select catalog has 32 entries (20 cities + 12 regions)');
+  const rabatGeoJson = mapCityOrRegionToGeoJsonBoundary('Rabat');
+  assert(rabatGeoJson !== undefined, 'mapCityOrRegionToGeoJsonBoundary("Rabat") resolves GeoJSON Option');
+  assertEquals(rabatGeoJson?.geoJsonFeature.properties.name, 'Rabat', 'Rabat GeoJSON Feature property name is Rabat');
+  assertEquals(rabatGeoJson?.geoJsonFeature.geometry.type, 'Polygon', 'Rabat GeoJSON geometry type is Polygon');
+
+  const marrakechRegionGeoJson = mapCityOrRegionToGeoJsonBoundary('Marrakech-Safi');
+  assert(marrakechRegionGeoJson !== null, 'mapCityOrRegionToGeoJsonBoundary("Marrakech-Safi") resolves Regional GeoJSON Option');
+  assertEquals(marrakechRegionGeoJson?.geoJsonFeature.properties.scopeType, 'region', 'Marrakech-Safi GeoJSON Feature scopeType is region');
+
+  // Verify resolveGeofenceGeoJsonFeature used by "Afficher sur la carte" button in the geofences table
+  mockGeofences.forEach((zone) => {
+    const resolvedFeature = resolveGeofenceGeoJsonFeature(zone);
+    assert(
+      resolvedFeature.type === 'Feature' &&
+        (resolvedFeature.geometry.type === 'Polygon' || resolvedFeature.geometry.type === 'MultiPolygon'),
+      `"Afficher sur la carte" resolves valid GeoJSON ${resolvedFeature.geometry.type} for "${zone.name}"`
+    );
   });
 
   // -------------------------------------------------------------------

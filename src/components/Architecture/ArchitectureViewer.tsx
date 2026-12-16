@@ -483,7 +483,7 @@ export const ArchitectureViewer: React.FC<ArchitectureViewerProps> = ({ lang }) 
                 </div>
                 <div>
                   <h3 className="text-base font-black text-slate-900 dark:text-white">
-                    {lang === 'ar' ? 'دليل الاستخدام والتشغيل الميداني (USER_MANUAL.md)' : 'Manuel d\'Utilisation & Guide Opérationnel TrakMaroc'}
+                    {lang === 'ar' ? 'دليل الاستخدام والتشغيل الميداني (USER_MANUAL.md)' : 'Manuel d\'Utilisation & Guide Opérationnel FlotteMaestro'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {lang === 'ar' ? 'دليل شامل لكافة وحدات إدارة الأسطول والمناطق الجغرافية والصيانة' : 'Documentation complète couvrant l\'ensemble des 12 modules opérationnels'}

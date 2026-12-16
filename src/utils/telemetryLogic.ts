@@ -1,5 +1,5 @@
 /**
- * TrakMaroc Telemetry & Operational Fleet Logic
+ * FlotteMaestro Telemetry & Operational Fleet Logic
  * Centralized pure math & decision functions for:
  * - Odometer maintenance tracking & predictive thresholds
  * - Geofence point-in-polygon & radius containment
@@ -142,8 +142,8 @@ export function isPointInPolygon(
 
 /**
  * Evaluates whether a vehicle has breached a geofence based on rule type:
- * - 'must_stay_inside': breach if vehicle is OUTSIDE zone
- * - 'forbidden_to_enter': breach if vehicle is INSIDE zone
+ * - 'must_stay_inside': breach if vehicle is OUTSIDE zone (or outside all selected cities/regions)
+ * - 'forbidden_to_enter': breach if vehicle is INSIDE zone (or inside any selected city/region)
  * - 'monitored_all': triggers on transitions or speeding
  */
 export function evaluateGeofenceBreach(
@@ -155,11 +155,14 @@ export function evaluateGeofenceBreach(
   polygon?: [number, number][],
   ruleType: 'must_stay_inside' | 'forbidden_to_enter' | 'monitored_all' = 'must_stay_inside',
   speedKmH: number = 0,
-  speedLimitKmH?: number
-): { isBreach: boolean; breachReason?: 'unauthorized_exit' | 'unauthorized_entry' | 'overspeed' } {
+  speedLimitKmH?: number,
+  multiPolygons?: [number, number][][]
+): { isBreach: boolean; breachReason?: 'unauthorized_exit' | 'unauthorized_entry' | 'overspeed'; isInside: boolean } {
   let isInside = false;
 
-  if (shapeType === 'circle' && center && radiusMeters) {
+  if (multiPolygons && multiPolygons.length > 0) {
+    isInside = multiPolygons.some((poly) => poly.length >= 3 && isPointInPolygon(vehicleLat, vehicleLng, poly));
+  } else if (shapeType === 'circle' && center && radiusMeters) {
     isInside = isPointInCircle(vehicleLat, vehicleLng, center[0], center[1], radiusMeters);
   } else if (polygon && polygon.length >= 3) {
     isInside = isPointInPolygon(vehicleLat, vehicleLng, polygon);
@@ -167,18 +170,18 @@ export function evaluateGeofenceBreach(
 
   // Check overspeed within zone if limit is configured
   if (isInside && speedLimitKmH && speedLimitKmH > 0 && speedKmH > speedLimitKmH) {
-    return { isBreach: true, breachReason: 'overspeed' };
+    return { isBreach: true, breachReason: 'overspeed', isInside };
   }
 
   if (ruleType === 'must_stay_inside' && !isInside) {
-    return { isBreach: true, breachReason: 'unauthorized_exit' };
+    return { isBreach: true, breachReason: 'unauthorized_exit', isInside };
   }
 
   if (ruleType === 'forbidden_to_enter' && isInside) {
-    return { isBreach: true, breachReason: 'unauthorized_entry' };
+    return { isBreach: true, breachReason: 'unauthorized_entry', isInside };
   }
 
-  return { isBreach: false };
+  return { isBreach: false, isInside };
 }
 
 /**

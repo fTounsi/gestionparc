@@ -40,10 +40,23 @@
   height: 100%;
   z-index: 10;
   font-family: inherit;
+  background-color: #0f172a;
 }
 
-.custom-vehicle-marker {
-  background: transparent;
-  border: none;
+.custom-vehicle-marker,
+.custom-vehicle-cluster-marker {
+  background: transparent !important;
+  border: none !important;
 }
+
+.leaflet-cluster-anim .leaflet-marker-icon,
+.leaflet-cluster-anim .leaflet-marker-shadow {
+  transition: transform 0.3s ease-out, opacity 0.3s ease-in;
+}
+
+/* High-contrast dark mode tiles filter for OpenStreetMap - Zero API key, Zero watermark */
+.dark-map-tiles {
+  filter: brightness(0.6) invert(1) contrast(3) hue-rotate(200deg) saturate(0.3) brightness(0.7);
+}
+
 

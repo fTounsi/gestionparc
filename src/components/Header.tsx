@@ -1,23 +1,18 @@
 import React from 'react';
-import { 
-  Building2, 
-  Smartphone, 
-  Sliders, 
-  Terminal, 
-  Lock, 
-  Radio, 
-  BookOpen, 
-  Bell, 
-  Moon, 
-  Sun, 
-  ChevronDown, 
-  Check, 
-  Menu, 
-  ShieldCheck, 
-  PanelLeftClose, 
+import {
+  Building2,
+  Smartphone,
+  Bell,
+  Moon,
+  Sun,
+  ChevronDown,
+  Check,
+  ShieldCheck,
+  PanelLeftClose,
   PanelLeftOpen,
-  Sparkles,
-  BellRing
+  BellRing,
+  LogOut,
+  RotateCcw,
 } from 'lucide-react';
 import { User, TopNavMode } from '../types/fleet';
 import { Language, translations } from '../i18n/translations';
@@ -37,9 +32,10 @@ interface HeaderProps {
   onOpenAlerts: () => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onOpenDemoScenarios?: () => void;
   notificationPermission?: NotificationPermission;
   onRequestNotificationPermission?: () => void;
+  onResetData?: () => void;
+  onLogout?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -56,24 +52,35 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAlerts,
   darkMode,
   onToggleDarkMode,
-  onOpenDemoScenarios,
   notificationPermission,
   onRequestNotificationPermission,
+  onResetData,
+  onLogout,
 }) => {
   const t = translations[lang];
   const [userDropdownOpen, setUserDropdownOpen] = React.useState(false);
+  const dropdownRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setUserDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   return (
-    <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 select-none sticky top-0 z-30 shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-colors">
-      {/* Top Main Row */}
-      <div className="h-16 px-4 lg:px-6 flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800">
-        {/* Left Section: Collapse + Logo + Brand + Organization Pill */}
+    <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 select-none sticky top-0 z-30 shadow-2xs transition-colors">
+      <div className="h-16 px-4 lg:px-6 flex items-center justify-between gap-4">
+        {/* Left Zone: Sidebar Toggle + Brand Lockup + Enterprise Context */}
         <div className="flex items-center gap-3 lg:gap-4 shrink-0">
-          {/* Sidebar Collapse Toggle Icon */}
           <button
+            type="button"
             onClick={onToggleSidebar}
-            className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
-            title={lang === 'fr' ? 'Afficher/Masquer le menu' : 'إظهار/إخفاء القائمة'}
+            className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer"
+            title={lang === 'ar' ? 'إظهار/إخفاء القائمة' : 'Afficher/Masquer le menu'}
           >
             {isSidebarCollapsed ? (
               <PanelLeftOpen className="w-4 h-4" />
@@ -82,264 +89,268 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </button>
 
-          {/* Logo Badge & Brand Name */}
-          <div className="flex items-center gap-2.5">
-            <div className="relative group cursor-pointer">
-              <FlotteMaestroLogo size={36} className="shadow-sm rounded-xl" />
-              <div className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse ring-2 ring-white dark:ring-slate-900" />
-            </div>
-
+          {/* Brand Identity */}
+          <div
+            onClick={() => onSelectTopNav('portal')}
+            className="flex items-center gap-2.5 cursor-pointer"
+          >
+            <FlotteMaestroLogo size={36} className="shadow-xs rounded-xl" />
             <div className="flex flex-col">
-              <div className="flex items-center tracking-tight leading-none text-base">
+              <div className="flex items-center tracking-tight leading-none text-base whitespace-nowrap">
                 <span className="font-extrabold text-slate-950 dark:text-white italic">FLOTTE</span>
-                <span className="font-black italic text-slate-500 dark:text-slate-400 tracking-wider">MAESTRO</span>
+                <span className="font-black italic text-emerald-600 dark:text-emerald-400 tracking-wider">
+                  MAESTRO
+                </span>
               </div>
-              <span className="text-[9px] font-mono tracking-widest text-slate-400 uppercase font-semibold mt-0.5">
+              <span className="text-[9px] font-mono tracking-widest text-slate-400 uppercase font-semibold mt-0.5 whitespace-nowrap">
                 {t.brandSubtitle}
               </span>
             </div>
           </div>
 
-          {/* Organization Pill: Flotte Entreprise (Casablanca) */}
-          <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-xs">
-            <Building2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-            <span className="font-medium text-slate-700 dark:text-slate-200">{t.companyName}</span>
-            <span className="text-slate-400 text-[11px]">({t.location})</span>
-
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 uppercase tracking-wide">
-              <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              {t.assigned}
-            </span>
-
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 uppercase tracking-wide">
-              {t.proFleet}
+          {/* Enterprise Context Text (Unboxed Metadata) */}
+          <div className="hidden xl:flex items-center gap-2 ps-3 border-s border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="font-semibold text-slate-700 dark:text-slate-200">{t.companyName}</span>
+            <span aria-hidden="true">·</span>
+            <span>{t.location}</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>CNDP 09-08</span>
             </span>
           </div>
         </div>
 
-        {/* Right Section: Top-Level App Switcher Pills */}
-        <div className="flex items-center gap-1 bg-slate-100/90 dark:bg-slate-800/80 p-1 rounded-2xl border border-slate-200/80 dark:border-slate-700 shadow-inner">
-          {/* Web Admin & Fleet Portal */}
+        {/* Center Zone: Clean Workspace Switcher (Portail Web Flotte | Application Mobile) */}
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/90 p-1 rounded-xl border border-slate-200/80 dark:border-slate-700">
           <button
+            type="button"
             onClick={() => onSelectTopNav('portal')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               topNavMode === 'portal'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm border border-slate-200/60 dark:border-slate-700'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-700/50'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs border border-slate-200/60 dark:border-slate-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Building2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>{t.webAdminFleetPortal}</span>
           </button>
 
-          {/* Mobile App */}
           <button
+            type="button"
             onClick={() => onSelectTopNav('mobile')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               topNavMode === 'mobile'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm border border-slate-200/60 dark:border-slate-700'
-                : 'text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/30'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs border border-slate-200/60 dark:border-slate-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>{t.mobileApp}</span>
           </button>
-
-          {/* Simulator */}
-          <button
-            onClick={() => onSelectTopNav('simulator')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
-              topNavMode === 'simulator'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm border border-slate-200/60 dark:border-slate-700'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-700/50'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-            <span className="hidden sm:inline">{t.simulator}</span>
-          </button>
-
-          {/* REST API & Gateway */}
-          <button
-            onClick={() => onSelectTopNav('api')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
-              topNavMode === 'api'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm border border-slate-200/60 dark:border-slate-700'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-700/50'
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-            <span className="hidden md:inline">{t.restApiGateway}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Sub-Header Row: Action Badges, Language, Profile */}
-      <div className="h-12 px-4 lg:px-6 flex items-center justify-between text-xs bg-slate-50/70 dark:bg-slate-950/70 border-t border-slate-100 dark:border-slate-800 transition-colors">
-        {/* Left Sub-Row Actions */}
-        <div className="flex items-center gap-2.5 overflow-x-auto">
-          {/* Preview Login Screen */}
-          <button
-            onClick={() => onSelectTopNav('login_preview')}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-medium transition-colors shadow-2xs shrink-0 cursor-pointer"
-          >
-            <Lock className="w-3 h-3 text-slate-500 dark:text-slate-400" />
-            <span>{t.previewLoginScreen}</span>
-          </button>
-
-          {/* GPS Stream Active */}
-          <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 text-emerald-800 dark:text-emerald-300 font-mono text-[11px] font-bold shrink-0">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-            <span>{t.gpsStreamActive}</span>
-          </div>
-
-          {/* Mode Démo Client / Scénarios Live */}
-          {onOpenDemoScenarios && (
-            <button
-              onClick={onOpenDemoScenarios}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-amber-500/15 to-emerald-500/15 hover:from-amber-500/25 hover:to-emerald-500/25 border border-emerald-500/40 text-emerald-800 dark:text-emerald-300 text-xs font-bold transition-all shadow-2xs hover:scale-[1.02] shrink-0 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-500 animate-pulse" />
-              <span>{lang === 'ar' ? 'عرض حي للعميل (Scénarios)' : 'Scénarios Démo Client'}</span>
-            </button>
-          )}
-
-          {/* Documentation & User Guide */}
-          <button
-            onClick={() => onSelectTopNav('api')}
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-medium transition-colors shadow-2xs shrink-0 cursor-pointer"
-          >
-            <BookOpen className="w-3 h-3 text-slate-500 dark:text-slate-400" />
-            <span>{t.documentationUserGuide}</span>
-          </button>
         </div>
 
-        {/* Right Sub-Row: Notifications + Theme + Language + Profile */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {/* Browser Notification Button / Status */}
-          {onRequestNotificationPermission && (
+        {/* Right Zone: Notifications, Theme, Language & Active Session Profile */}
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          {/* Web Notification Permission Action (only if not yet granted) */}
+          {onRequestNotificationPermission && notificationPermission !== 'granted' && (
             <button
-              onClick={notificationPermission !== 'granted' ? onRequestNotificationPermission : undefined}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-all ${
-                notificationPermission === 'granted'
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                  : 'bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 shadow-2xs cursor-pointer animate-pulse'
-              }`}
+              type="button"
+              onClick={onRequestNotificationPermission}
+              className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 transition-colors cursor-pointer whitespace-nowrap"
               title={
-                notificationPermission === 'granted'
-                  ? (lang === 'fr' ? 'Notifications bureau actives : alertes en arrière-plan activées' : 'إشعارات المتصفح مفعلة')
-                  : (lang === 'fr' ? 'Cliquer pour autoriser les notifications bureau' : 'انقر لتفعيل إشعارات المتصفح')
+                lang === 'ar'
+                  ? 'انقر لتفعيل إشعارات المتصفح'
+                  : 'Cliquer pour autoriser les notifications bureau'
               }
             >
-              <BellRing className={`w-3.5 h-3.5 ${notificationPermission === 'granted' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`} />
-              <span className="hidden md:inline">
-                {notificationPermission === 'granted'
-                  ? (lang === 'fr' ? 'Alertes Web : On' : 'الإشعارات: مفعلة')
-                  : (lang === 'fr' ? 'Activer Alertes Web' : 'تفعيل إشعارات المتصفح')}
-              </span>
-              {notificationPermission === 'granted' && (
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
-              )}
+              <BellRing className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>{lang === 'ar' ? 'تفعيل الإشعارات' : 'Activer Alertes'}</span>
             </button>
           )}
 
-          {/* Alerts Bell */}
+          {/* Alerts Drawer Trigger */}
           <button
+            type="button"
             onClick={onOpenAlerts}
-            className="relative p-1.5 rounded-full hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
-            title={lang === 'fr' ? 'Alertes & Événements' : 'التنبيهات والأحداث'}
+            className="relative p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 transition-colors cursor-pointer"
+            title={lang === 'ar' ? 'التنبيهات والأحداث' : 'Alertes & Événements'}
           >
             <Bell className="w-4 h-4" />
             {unreadAlertsCount > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-emerald-600 text-white font-bold text-[9px] flex items-center justify-center shadow-xs">
+              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white font-mono font-bold text-[9px] flex items-center justify-center shadow-xs">
                 {unreadAlertsCount}
               </span>
             )}
           </button>
 
-          {/* Dark Mode toggle icon */}
+          {/* Light / Dark Mode Switch */}
           <button
+            type="button"
             onClick={onToggleDarkMode}
-            className="p-1.5 rounded-full hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
-            title={lang === 'fr' ? 'Basculer le mode sombre' : 'تفعيل الوضع الداكن'}
+            className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 transition-colors cursor-pointer"
+            title={lang === 'ar' ? 'تفعيل الوضع الداكن' : 'Basculer le thème Clair / Sombre'}
           >
-            {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+            {darkMode ? (
+              <Sun className="w-4 h-4 text-amber-400" />
+            ) : (
+              <Moon className="w-4 h-4 text-slate-600" />
+            )}
           </button>
 
-          {/* Language Switcher: FR | عربي */}
-          <div className="flex items-center bg-white dark:bg-slate-800 rounded-full p-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shadow-2xs">
+          {/* Language Switcher: FR | عربي | EN */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-xl p-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
             <button
+              type="button"
               onClick={() => onSelectLang('fr')}
-              className={`px-2.5 py-0.5 rounded-full transition-colors cursor-pointer ${
-                lang === 'fr' ? 'bg-slate-900 dark:bg-emerald-600 text-white font-bold' : 'hover:text-slate-900 dark:hover:text-white'
+              className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                lang === 'fr'
+                  ? 'bg-white dark:bg-emerald-600 text-slate-900 dark:text-white font-bold shadow-2xs'
+                  : 'hover:text-slate-900 dark:hover:text-white'
               }`}
-              title="Français"
             >
               FR
             </button>
             <button
+              type="button"
               onClick={() => onSelectLang('ar')}
-              className={`px-3 py-0.5 rounded-full transition-colors cursor-pointer ${
-                lang === 'ar' ? 'bg-slate-900 dark:bg-emerald-600 text-white font-bold' : 'hover:text-slate-900 dark:hover:text-white'
+              className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                lang === 'ar'
+                  ? 'bg-white dark:bg-emerald-600 text-slate-900 dark:text-white font-bold shadow-2xs'
+                  : 'hover:text-slate-900 dark:hover:text-white'
               }`}
-              title="العربية"
             >
               عربي
             </button>
+            <button
+              type="button"
+              onClick={() => onSelectLang('en')}
+              className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                lang === 'en'
+                  ? 'bg-white dark:bg-emerald-600 text-slate-900 dark:text-white font-bold shadow-2xs'
+                  : 'hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              EN
+            </button>
           </div>
 
-          {/* User Profile Pill */}
-          <div className="relative">
+          {/* Authenticated User Session Dropdown */}
+          <div className="relative" ref={dropdownRef}>
             <button
+              type="button"
               onClick={() => setUserDropdownOpen(!userDropdownOpen)}
-              className="flex items-center gap-2 p-1 pe-2 rounded-full hover:bg-slate-200/60 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 transition-colors cursor-pointer"
+              className="flex items-center gap-2 py-1 px-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 transition-colors cursor-pointer"
             >
-              <div className="w-6 h-6 rounded-full bg-emerald-700 text-white font-bold flex items-center justify-center text-[10px] overflow-hidden">
-                {currentUser.avatar ? (
-                  <img src={currentUser.avatar} alt={currentUser.name} className="w-full h-full object-cover" />
-                ) : (
-                  currentUser.name.slice(0, 2).toUpperCase()
-                )}
+              <div className="w-6 h-6 rounded-lg bg-emerald-700 text-white font-bold flex items-center justify-center text-[10px] overflow-hidden shrink-0">
+                {currentUser.name.slice(0, 2).toUpperCase()}
               </div>
-              <span className="font-semibold text-slate-800 dark:text-slate-200 text-xs hidden sm:inline">
-                {currentUser.name}
-              </span>
+              <div className="hidden sm:flex flex-col items-start leading-tight">
+                <span className="font-bold text-slate-800 dark:text-slate-200 text-xs whitespace-nowrap">
+                  {currentUser.name}
+                </span>
+                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap">
+                  {currentUser.role === 'admin'
+                    ? t.roleAdmin
+                    : currentUser.role === 'manager'
+                    ? t.roleManager
+                    : t.roleViewer}
+                </span>
+              </div>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             </button>
 
             {userDropdownOpen && (
-              <div className="absolute end-0 mt-1 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-2 z-50 text-xs">
+              <div className="absolute end-0 mt-1.5 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-2 z-50 text-xs">
                 <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800">
                   <div className="font-bold text-slate-900 dark:text-white">{currentUser.name}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">{currentUser.department}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {currentUser.email} · {currentUser.department}
+                  </div>
                 </div>
 
-                <div className="p-1 space-y-1">
+                {/* Role / Account Switcher */}
+                <div className="p-1 space-y-1 border-b border-slate-100 dark:border-slate-800">
                   <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase">
                     {t.switchUserRole}
                   </div>
                   {allUsers.map((u) => {
-                    const roleLabel = u.role === 'admin' ? t.roleAdmin : u.role === 'manager' ? t.roleManager : t.roleViewer;
+                    const roleLabel =
+                      u.role === 'admin'
+                        ? t.roleAdmin
+                        : u.role === 'manager'
+                        ? t.roleManager
+                        : t.roleViewer;
                     return (
                       <button
                         key={u.id}
+                        type="button"
                         onClick={() => {
                           onSelectUser(u);
                           setUserDropdownOpen(false);
                         }}
                         className={`w-full flex items-center justify-between p-2 rounded-xl text-start transition-colors cursor-pointer ${
-                          u.id === currentUser.id 
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold' 
+                          u.id === currentUser.id
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold'
                             : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
                         }`}
                       >
                         <div className="flex flex-col">
                           <span>{u.name}</span>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">{roleLabel}</span>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+                            {roleLabel}
+                          </span>
                         </div>
-                        {u.id === currentUser.id && <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+                        {u.id === currentUser.id && (
+                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        )}
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Data Reset & Logout Actions */}
+                <div className="p-1 pt-1.5 space-y-1">
+                  {onResetData && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserDropdownOpen(false);
+                        onResetData();
+                      }}
+                      className="w-full flex items-center gap-2 p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
+                      <span>
+                        {lang === 'ar'
+                          ? 'إعادة ضبط البيانات الافتراضية'
+                          : lang === 'en'
+                          ? 'Reset Fleet Data to Defaults'
+                          : 'Réinitialiser les données par défaut'}
+                      </span>
+                    </button>
+                  )}
+
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserDropdownOpen(false);
+                        onLogout();
+                      }}
+                      className="w-full flex items-center gap-2 p-2 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-bold transition-colors cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'ar'
+                          ? 'تسجيل الخروج'
+                          : lang === 'en'
+                          ? 'Sign Out'
+                          : 'Se déconnecter'}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}

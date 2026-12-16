@@ -1,0 +1,8 @@
+import L from 'leaflet';
+
+if (typeof window !== 'undefined') {
+  (window as any).L = L;
+}
+(globalThis as any).L = L;
+
+export default L;

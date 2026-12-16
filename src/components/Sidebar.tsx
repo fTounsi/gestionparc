@@ -14,7 +14,8 @@ import {
   Users, 
   UserCheck,
   BookOpen,
-  PanelLeftClose
+  PanelLeftClose,
+  Car
 } from 'lucide-react';
 import { ActiveSidebarTab } from '../types/fleet';
 import { Language, translations } from '../i18n/translations';
@@ -111,6 +112,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="flex items-center gap-2.5">
                 <Navigation className={`w-4 h-4 shrink-0 ${activeTab === 'map' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`} />
                 {!isCollapsed && <span>{t.navLiveMap}</span>}
+              </div>
+            </button>
+
+            {/* Fleet Vehicles Inventory */}
+            <button
+              onClick={() => onTabChange('vehicles')}
+              className={getButtonClass('vehicles')}
+            >
+              <div className="flex items-center gap-2.5">
+                <Car className={`w-4 h-4 shrink-0 ${activeTab === 'vehicles' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`} />
+                {!isCollapsed && <span>{t.navVehicles || 'Parc Véhicules'}</span>}
               </div>
             </button>
 
@@ -283,32 +295,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Users className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
                 {!isCollapsed && <span>{t.navUsersPermissions}</span>}
               </div>
-            </button>
-          </nav>
-        </div>
-
-        {/* Section 4: AIDE & DOCUMENTATION */}
-        <div className="space-y-1 pt-2 border-t border-slate-100 dark:border-slate-800">
-          {!isCollapsed && (
-            <div className="px-3 text-[10px] font-mono font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-              {t.aideDocumentation}
-            </div>
-          )}
-
-          <nav className="space-y-0.5">
-            <button
-              onClick={() => onTabChange('docs')}
-              className={getButtonClass('docs')}
-            >
-              <div className="flex items-center gap-2.5">
-                <BookOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                {!isCollapsed && <span>{t.navDocumentation}</span>}
-              </div>
-              {!isCollapsed && (
-                <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                  {lang === 'ar' ? 'عربي' : 'FR'}
-                </span>
-              )}
             </button>
           </nav>
         </div>

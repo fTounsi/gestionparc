@@ -38,13 +38,13 @@ export const FlotteMaestroLogo: React.FC<FlotteMaestroLogoProps> = ({
 
         {/* 3D Drop Shadow for the Map Pin */}
         <filter id={`pin-shadow-${uniqueId}`} x="-40%" y="-30%" width="180%" height="180%">
-          <feDropShadow dx="10" dy="18" stdDeviation="14" flood-color="#000000" flood-opacity="0.9" />
-          <feDropShadow dx="3" dy="6" stdDeviation="5" flood-color="#000000" flood-opacity="0.6" />
+          <feDropShadow dx="10" dy="18" stdDeviation="14" floodColor="#000000" floodOpacity="0.9" />
+          <feDropShadow dx="3" dy="6" stdDeviation="5" floodColor="#000000" floodOpacity="0.6" />
         </filter>
 
         {/* Shadow for Horizontal Wave Lines */}
         <filter id={`wave-shadow-${uniqueId}`} x="-10%" y="-40%" width="120%" height="200%">
-          <feDropShadow dx="0" dy="5" stdDeviation="3.5" flood-color="#000000" flood-opacity="0.75" />
+          <feDropShadow dx="0" dy="5" stdDeviation="3.5" floodColor="#000000" floodOpacity="0.75" />
         </filter>
 
         {/* Squircle Dark Radial Gradient */}

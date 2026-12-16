@@ -16,9 +16,18 @@ import {
   TripHistory, 
   User, 
   Driver,
+  DriverAward,
   ActiveSidebarTab,
   TopNavMode
 } from './types/fleet';
+import {
+  normalizeVehiclesWithDivisions,
+  normalizeDriversWithAssignments,
+  syncDriversAndVehiclesAssignment,
+  getDefaultDivisionForDepartment,
+  getCurrentMonthKeyAndLabel,
+  getDriverAssignedVehicleIds,
+} from './utils/fleetOrganization';
 import { Language } from './i18n/translations';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -30,6 +39,7 @@ import { AlertsPanel } from './components/Alerts/AlertsPanel';
 import { ReportsView } from './components/Reports/ReportsView';
 import { ArchitectureViewer } from './components/Architecture/ArchitectureViewer';
 import { MobileAppView } from './components/MobilePreview/MobileAppView';
+import { VehicleList } from './components/Vehicles/VehicleList';
 import { VehicleModal } from './components/Vehicles/VehicleModal';
 import { LoginPreviewModal } from './components/Modals/LoginPreviewModal';
 import { TelematicsSimulator } from './components/Simulator/TelematicsSimulator';
@@ -42,35 +52,150 @@ import { UsersPermissionsView } from './components/Governance/UsersPermissionsVi
 import { OrganizationProfileView } from './components/Governance/OrganizationProfileView';
 import { DriverManagementView } from './components/Drivers/DriverManagementView';
 import { ClientDemoModal } from './components/Demo/ClientDemoModal';
-import { Sparkles, BellRing, X } from 'lucide-react';
+import { evaluateGeofenceBreach } from './utils/telemetryLogic';
+import { CheckCircle2, BellRing, X } from 'lucide-react';
+
+const STORAGE_KEYS = {
+  LANG: 'flottemaestro_lang_v1',
+  DARK: 'flottemaestro_dark_v1',
+  AUTH: 'flottemaestro_auth_v1',
+  CURRENT_USER: 'flottemaestro_current_user_v1',
+  USERS: 'flottemaestro_users_v1',
+  VEHICLES: 'flottemaestro_vehicles_v1',
+  TRACKERS: 'flottemaestro_trackers_v1',
+  GEOFENCES: 'flottemaestro_geofences_v1',
+  ALERTS: 'flottemaestro_alerts_v1',
+  DRIVERS: 'flottemaestro_drivers_v1',
+  DRIVER_AWARDS: 'flottemaestro_driver_awards_v1',
+};
+
+function loadFromStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
 
 export default function App() {
-  const [lang, setLang] = useState<Language>('fr'); // 'fr' matches French as primary language with Arabic toggle
-  const [currentUser, setCurrentUser] = useState<User>(mockUsers[0]); // Karim Bennani
-  const [allUsers, setAllUsers] = useState<User[]>(mockUsers);
-  const [vehicles, setVehicles] = useState<Vehicle[]>(mockVehicles);
-  const [trackers, setTrackers] = useState<Tracker[]>(mockTrackers);
-  const [geofences, setGeofences] = useState<GeofenceZone[]>(mockGeofences);
-  const [alerts, setAlerts] = useState<AlertNotification[]>(mockAlerts);
-  const [drivers, setDrivers] = useState<Driver[]>(mockDrivers);
+  const [lang, setLang] = useState<Language>(() => loadFromStorage<Language>(STORAGE_KEYS.LANG, 'fr'));
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => loadFromStorage<boolean>(STORAGE_KEYS.AUTH, true));
+  const [allUsers, setAllUsers] = useState<User[]>(() => loadFromStorage<User[]>(STORAGE_KEYS.USERS, mockUsers));
+  const [currentUser, setCurrentUser] = useState<User>(() => loadFromStorage<User>(STORAGE_KEYS.CURRENT_USER, mockUsers[0]));
+  const [vehicles, setVehicles] = useState<Vehicle[]>(() =>
+    normalizeVehiclesWithDivisions(loadFromStorage<Vehicle[]>(STORAGE_KEYS.VEHICLES, mockVehicles))
+  );
+  const [trackers, setTrackers] = useState<Tracker[]>(() => loadFromStorage<Tracker[]>(STORAGE_KEYS.TRACKERS, mockTrackers));
+  const [geofences, setGeofences] = useState<GeofenceZone[]>(() => loadFromStorage<GeofenceZone[]>(STORAGE_KEYS.GEOFENCES, mockGeofences));
+  const [alerts, setAlerts] = useState<AlertNotification[]>(() => loadFromStorage<AlertNotification[]>(STORAGE_KEYS.ALERTS, mockAlerts));
+  const [drivers, setDrivers] = useState<Driver[]>(() => {
+    const initialVehicles = normalizeVehiclesWithDivisions(
+      loadFromStorage<Vehicle[]>(STORAGE_KEYS.VEHICLES, mockVehicles)
+    );
+    return normalizeDriversWithAssignments(
+      loadFromStorage<Driver[]>(STORAGE_KEYS.DRIVERS, mockDrivers),
+      initialVehicles
+    );
+  });
+  const [driverAwards, setDriverAwards] = useState<DriverAward[]>(() =>
+    loadFromStorage<DriverAward[]>(STORAGE_KEYS.DRIVER_AWARDS, [])
+  );
   
   // Navigation State
   const [topNavMode, setTopNavMode] = useState<TopNavMode>('portal');
   const [activeSidebarTab, setActiveSidebarTab] = useState<ActiveSidebarTab>('dashboard');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => loadFromStorage<boolean>(STORAGE_KEYS.DARK, false));
   
   // Selection and Modal State
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('veh-1');
   const [isAddVehicleOpen, setIsAddVehicleOpen] = useState(false);
   const [isLoginPreviewOpen, setIsLoginPreviewOpen] = useState(false);
-  const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
   const [replayVehicleTrip, setReplayVehicleTrip] = useState<{ trip: TripHistory; vehicle: Vehicle } | null>(null);
   const [simulationTick, setSimulationTick] = useState(0);
+  const [systemToast, setSystemToast] = useState<string | null>(null);
 
   // Browser Notifications API State
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>('default');
   const [showPermissionBanner, setShowPermissionBanner] = useState<boolean>(true);
+
+  // Persist operational state to localStorage
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.LANG, JSON.stringify(lang)); } catch { /* ignore */ }
+  }, [lang]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.DARK, JSON.stringify(darkMode)); } catch { /* ignore */ }
+  }, [darkMode]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(isAuthenticated)); } catch { /* ignore */ }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(currentUser)); } catch { /* ignore */ }
+  }, [currentUser]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(allUsers)); } catch { /* ignore */ }
+  }, [allUsers]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.VEHICLES, JSON.stringify(vehicles)); } catch { /* ignore */ }
+  }, [vehicles]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.TRACKERS, JSON.stringify(trackers)); } catch { /* ignore */ }
+  }, [trackers]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.GEOFENCES, JSON.stringify(geofences)); } catch { /* ignore */ }
+  }, [geofences]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.ALERTS, JSON.stringify(alerts)); } catch { /* ignore */ }
+  }, [alerts]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.DRIVERS, JSON.stringify(drivers)); } catch { /* ignore */ }
+  }, [drivers]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.DRIVER_AWARDS, JSON.stringify(driverAwards)); } catch { /* ignore */ }
+  }, [driverAwards]);
+
+  // Reset all persisted data back to default Moroccan enterprise demo dataset
+  const handleResetDemoData = () => {
+    try {
+      Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
+      localStorage.removeItem('flottemaestro_rules_v1');
+      localStorage.removeItem('flottemaestro_fuel_refills_v1');
+      localStorage.removeItem('flottemaestro_fuel_incidents_v1');
+    } catch {
+      // ignore storage errors
+    }
+    const normalizedMockVehicles = normalizeVehiclesWithDivisions(mockVehicles);
+    const normalizedMockDrivers = normalizeDriversWithAssignments(mockDrivers, normalizedMockVehicles);
+    setAllUsers(mockUsers);
+    setCurrentUser(mockUsers[0]);
+    setVehicles(normalizedMockVehicles);
+    setTrackers(mockTrackers);
+    setGeofences(mockGeofences);
+    setAlerts(mockAlerts);
+    setDrivers(normalizedMockDrivers);
+    setDriverAwards([]);
+    setSelectedVehicleId('veh-1');
+    setSystemToast(
+      lang === 'ar'
+        ? 'تمت استعادة البيانات الافتراضية للأسطول بنجاح.'
+        : lang === 'en'
+        ? 'Default Moroccan fleet dataset restored.'
+        : 'Données par défaut de la flotte restaurées avec succès.'
+    );
+    setTimeout(() => setSystemToast(null), 4000);
+  };
 
   // Check initial browser notification permission on mount
   useEffect(() => {
@@ -135,7 +260,7 @@ export default function App() {
                   ? 'ستصلك تنبيهات فورية عن حوادث السرقة، الخروج من النطاق، وسحب الوقود حتى عند تصغير المتصفح.'
                   : 'Vous recevrez des alertes instantanées lors d\'incidents critiques (vol, géofence, siphonnage) même en arrière-plan.',
                 icon: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=128&auto=format&fit=crop&q=80',
-                tag: 'trakmaroc-notif-enabled',
+                tag: 'flottemaestro-notif-enabled',
               }
             );
           } catch (e) {
@@ -168,7 +293,7 @@ export default function App() {
           const body = lang === 'ar' && alert.messageAr ? alert.messageAr : alert.message;
 
           const n = new Notification(`⚠️ ALERTE FLOTTE : ${title}`, {
-            body: `${body}\nVéhicule: ${alert.vehiclePlate} • TrakMaroc GPS`,
+            body: `${body}\nVéhicule: ${alert.vehiclePlate} • FlotteMaestro GPS`,
             icon: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=128&auto=format&fit=crop&q=80',
             badge: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=64&auto=format&fit=crop&q=80',
             tag: `alert-${alert.id}`,
@@ -197,54 +322,50 @@ export default function App() {
     }
   };
 
-  // Driver Assignment and Management Handlers
+  // Driver Assignment and Management Handlers (1-to-many with active vehicle marker)
+  const handleAssignDriverVehicles = (
+    driverId: string,
+    vehicleIds: string[],
+    activeVehicleId?: string
+  ) => {
+    const synced = syncDriversAndVehiclesAssignment(
+      drivers,
+      vehicles,
+      driverId,
+      vehicleIds,
+      activeVehicleId
+    );
+    setDrivers(synced.drivers);
+    setVehicles(synced.vehicles);
+  };
+
   const handleAssignDriver = (driverId: string, vehicleId?: string) => {
-    const targetDriver = drivers.find((d) => d.id === driverId);
-    if (!targetDriver) return;
-
-    // 1. Update drivers collection
-    setDrivers((prev) =>
-      prev.map((d) => {
-        if (d.id === driverId) {
-          return { ...d, assignedVehicleId: vehicleId };
-        }
-        if (vehicleId && d.assignedVehicleId === vehicleId) {
-          return { ...d, assignedVehicleId: undefined };
-        }
-        return d;
-      })
-    );
-
-    // 2. Update vehicles collection
-    setVehicles((prev) =>
-      prev.map((v) => {
-        if (v.id === vehicleId) {
-          return {
-            ...v,
-            assignedDriver: {
-              name: targetDriver.name,
-              cin: targetDriver.cin,
-              phone: targetDriver.phone,
-            },
-          };
-        }
-        if (v.assignedDriver?.cin === targetDriver.cin) {
-          return {
-            ...v,
-            assignedDriver: undefined,
-          };
-        }
-        return v;
-      })
-    );
+    handleAssignDriverVehicles(driverId, vehicleId ? [vehicleId] : [], vehicleId);
   };
 
   const handleAddDriver = (newDriver: Driver) => {
-    setDrivers((prev) => [newDriver, ...prev]);
+    const normalized = normalizeDriversWithAssignments([newDriver], vehicles)[0];
+    setDrivers((prev) => [normalized, ...prev]);
   };
 
   const handleUpdateDriver = (updatedDriver: Driver) => {
-    setDrivers((prev) => prev.map((d) => (d.id === updatedDriver.id ? updatedDriver : d)));
+    const normalized = normalizeDriversWithAssignments([updatedDriver], vehicles)[0];
+    setDrivers((prev) => prev.map((d) => (d.id === normalized.id ? normalized : d)));
+  };
+
+  const handleAwardDriverOfMonth = (award: DriverAward) => {
+    setDriverAwards((prev) => {
+      const filtered = prev.filter((item) => item.monthKey !== award.monthKey);
+      return [award, ...filtered];
+    });
+    setSystemToast(
+      lang === 'ar'
+        ? `تم منح لقب سائق الشهر (${award.monthLabel}) لـ ${award.driverName}`
+        : lang === 'en'
+        ? `Chauffeur du mois (${award.monthLabel}) awarded to ${award.driverName}`
+        : `Trophée Chauffeur du mois (${award.monthLabel}) décerné à ${award.driverName}`
+    );
+    setTimeout(() => setSystemToast(null), 4000);
   };
 
   // Trigger test critical alert with notification
@@ -352,40 +473,231 @@ export default function App() {
     );
   };
 
-  const handleAddVehicle = (vehicleData: Partial<Vehicle>) => {
-    const newV: Vehicle = {
-      id: `veh-${Date.now()}`,
-      plate: vehicleData.plate || '00000 | أ | 1',
-      plateCode: vehicleData.plateCode || '99999-A-1',
-      brand: vehicleData.brand || 'Volvo',
-      model: vehicleData.model || 'FH16',
-      year: vehicleData.year || 2023,
-      type: vehicleData.type || 'truck',
-      department: vehicleData.department || 'Direction Flotte Poids Lourds',
-      fleetGroup: 'Flotte Entreprise',
-      status: 'active',
-      assignedManagerId: currentUser.id,
-      assignedViewerIds: [],
-      assignedDriver: vehicleData.assignedDriver,
-      fuelLevelPct: 85,
-      speedKmH: 65,
-      latitude: 33.5731,
-      longitude: -7.5898,
-      headingDeg: 45,
-      lastUpdate: 'Just now',
-      odometerKm: 95000,
-      todayDistanceKm: 120,
-      ignition: true,
-      batteryLevelPct: 98,
-      batteryVoltage: 24.2,
-      currentLocationName: 'Casablanca Port Terminal',
-      immobilizerActive: false,
-      ecoScore: 92,
-      trackerId: vehicleData.trackerId,
-    };
+  // Two-way synchronization: Bind Tracker to Vehicle
+  const handleBindTracker = (trackerId: string, vehicleId: string) => {
+    // 1. Update vehicles:
+    setVehicles((prev) =>
+      prev.map((v) => {
+        if (v.id === vehicleId) {
+          return { ...v, trackerId };
+        }
+        if (v.trackerId === trackerId) {
+          return { ...v, trackerId: undefined };
+        }
+        return v;
+      })
+    );
 
-    setVehicles((prev) => [newV, ...prev]);
+    // 2. Update trackers:
+    setTrackers((prev) =>
+      prev.map((t) => {
+        if (t.id === trackerId) {
+          return { ...t, vehicleId };
+        }
+        if (t.vehicleId === vehicleId) {
+          return { ...t, vehicleId: undefined };
+        }
+        return t;
+      })
+    );
+  };
+
+  // Two-way synchronization: Unbind Tracker from Vehicle
+  const handleUnbindTracker = (targetId: string, isVehicleId = false) => {
+    let targetVehicleId: string | undefined;
+    let targetTrackerId: string | undefined;
+
+    if (isVehicleId) {
+      targetVehicleId = targetId;
+      const veh = vehicles.find((v) => v.id === targetId);
+      targetTrackerId = veh?.trackerId;
+    } else {
+      targetTrackerId = targetId;
+      const tr = trackers.find((t) => t.id === targetId);
+      targetVehicleId = tr?.vehicleId || vehicles.find((v) => v.trackerId === targetId)?.id;
+    }
+
+    setVehicles((prev) =>
+      prev.map((v) => {
+        if (v.id === targetVehicleId || (targetTrackerId && v.trackerId === targetTrackerId)) {
+          return { ...v, trackerId: undefined };
+        }
+        return v;
+      })
+    );
+
+    setTrackers((prev) =>
+      prev.map((t) => {
+        if (t.id === targetTrackerId || (targetVehicleId && t.vehicleId === targetVehicleId)) {
+          return { ...t, vehicleId: undefined };
+        }
+        return t;
+      })
+    );
+  };
+
+  // Vehicles CRUD: Create or Update
+  const handleSaveVehicle = (vehicleData: Partial<Vehicle>) => {
+    const isEdit = !!vehicleData.id && vehicles.some((v) => v.id === vehicleData.id);
+
+    if (isEdit) {
+      const existingId = vehicleData.id!;
+      const oldVehicle = vehicles.find((v) => v.id === existingId);
+      const oldTrackerId = oldVehicle?.trackerId;
+      const newTrackerId = vehicleData.trackerId;
+
+      setVehicles((prev) =>
+        prev.map((v) => (v.id === existingId ? ({ ...v, ...vehicleData } as Vehicle) : v))
+      );
+
+      // Handle tracker changes if tracker assignment changed
+      if (oldTrackerId !== newTrackerId) {
+        if (oldTrackerId) {
+          setTrackers((prev) =>
+            prev.map((t) => (t.id === oldTrackerId ? { ...t, vehicleId: undefined } : t))
+          );
+        }
+        if (newTrackerId) {
+          setTrackers((prev) =>
+            prev.map((t) => {
+              if (t.id === newTrackerId) return { ...t, vehicleId: existingId };
+              if (t.vehicleId === existingId) return { ...t, vehicleId: undefined };
+              return t;
+            })
+          );
+        }
+      }
+    } else {
+      const newVehId = vehicleData.id || `veh-${Date.now()}`;
+      const newDept = vehicleData.department || 'Direction Flotte Poids Lourds';
+      const newV: Vehicle = {
+        id: newVehId,
+        plate: vehicleData.plate || '00000 | أ | 1',
+        plateCode: vehicleData.plateCode || '99999-A-1',
+        brand: vehicleData.brand || 'Volvo',
+        model: vehicleData.model || 'FH16',
+        year: vehicleData.year || 2024,
+        type: vehicleData.type || 'truck',
+        department: newDept,
+        division: vehicleData.division || getDefaultDivisionForDepartment(newDept),
+        fleetGroup: 'Flotte Entreprise',
+        status: vehicleData.status || 'active',
+        assignedManagerId: currentUser.id,
+        assignedViewerIds: [],
+        assignedDriver: vehicleData.assignedDriver,
+        fuelLevelPct: vehicleData.fuelLevelPct ?? 85,
+        speedKmH: vehicleData.speedKmH ?? 60,
+        latitude: vehicleData.latitude ?? 33.5731,
+        longitude: vehicleData.longitude ?? -7.5898,
+        headingDeg: 45,
+        lastUpdate: lang === 'fr' ? "À l'instant" : 'الآن',
+        odometerKm: vehicleData.odometerKm ?? 95000,
+        todayDistanceKm: vehicleData.todayDistanceKm ?? 0,
+        ignition: true,
+        batteryLevelPct: 98,
+        batteryVoltage: 24.2,
+        currentLocationName: vehicleData.currentLocationName || 'Casablanca Port Terminal',
+        immobilizerActive: false,
+        ecoScore: 92,
+        trackerId: vehicleData.trackerId,
+      };
+
+      setVehicles((prev) => [newV, ...prev]);
+
+      if (vehicleData.trackerId) {
+        setTrackers((prev) =>
+          prev.map((t) => (t.id === vehicleData.trackerId ? { ...t, vehicleId: newVehId } : t))
+        );
+      }
+    }
     setIsAddVehicleOpen(false);
+  };
+
+  const handleAddVehicle = handleSaveVehicle;
+
+  // Vehicles CRUD: Delete
+  const handleDeleteVehicle = (vehicleId: string) => {
+    const targetVeh = vehicles.find((v) => v.id === vehicleId);
+    const boundTrackerId = targetVeh?.trackerId;
+
+    setVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
+
+    if (boundTrackerId) {
+      setTrackers((prev) =>
+        prev.map((t) => (t.id === boundTrackerId ? { ...t, vehicleId: undefined } : t))
+      );
+    }
+
+    setDrivers((prev) =>
+      prev.map((d) => {
+        const currentIds = getDriverAssignedVehicleIds(d);
+        if (!currentIds.includes(vehicleId)) return d;
+        const remainingIds = currentIds.filter((id) => id !== vehicleId);
+        const nextActive =
+          d.assignedVehicleId === vehicleId
+            ? remainingIds[0]
+            : d.assignedVehicleId;
+        return {
+          ...d,
+          assignedVehicleIds: remainingIds,
+          assignedVehicleId: nextActive,
+        };
+      })
+    );
+  };
+
+  // Trackers CRUD: Create
+  const handleAddTracker = (trackerData: Omit<Tracker, 'id'>) => {
+    const newTrId = `tr-${Date.now()}`;
+    const newTr: Tracker = {
+      ...trackerData,
+      id: newTrId,
+    };
+    setTrackers((prev) => [newTr, ...prev]);
+
+    if (newTr.vehicleId) {
+      setVehicles((prev) =>
+        prev.map((v) => (v.id === newTr.vehicleId ? { ...v, trackerId: newTrId } : v))
+      );
+    }
+  };
+
+  // Trackers CRUD: Update
+  const handleUpdateTracker = (updatedTracker: Tracker) => {
+    const oldTracker = trackers.find((t) => t.id === updatedTracker.id);
+    const oldVehId = oldTracker?.vehicleId;
+    const newVehId = updatedTracker.vehicleId;
+
+    setTrackers((prev) =>
+      prev.map((t) => (t.id === updatedTracker.id ? updatedTracker : t))
+    );
+
+    if (oldVehId !== newVehId) {
+      if (oldVehId) {
+        setVehicles((prev) =>
+          prev.map((v) => (v.id === oldVehId ? { ...v, trackerId: undefined } : v))
+        );
+      }
+      if (newVehId) {
+        setVehicles((prev) =>
+          prev.map((v) => (v.id === newVehId ? { ...v, trackerId: updatedTracker.id } : v))
+        );
+      }
+    }
+  };
+
+  // Trackers CRUD: Delete
+  const handleDeleteTracker = (trackerId: string) => {
+    const targetTracker = trackers.find((t) => t.id === trackerId);
+    const boundVehId = targetTracker?.vehicleId || vehicles.find((v) => v.trackerId === trackerId)?.id;
+
+    setTrackers((prev) => prev.filter((t) => t.id !== trackerId));
+
+    if (boundVehId) {
+      setVehicles((prev) =>
+        prev.map((v) => (v.id === boundVehId ? { ...v, trackerId: undefined } : v))
+      );
+    }
   };
 
   const handleOpenReplay = (vehicleId: string) => {
@@ -418,6 +730,8 @@ export default function App() {
   };
 
   const unreadAlerts = alerts.filter((a) => !a.acknowledged);
+  const currentMonthKey = getCurrentMonthKeyAndLabel(lang).monthKey;
+  const currentMonthAward = driverAwards.find((a) => a.monthKey === currentMonthKey) || null;
 
   const handleRunDemoScenario = (scenarioId: string) => {
     if (scenarioId === 'theft_killswitch') {
@@ -505,11 +819,27 @@ export default function App() {
     }
   };
 
+  if (!isAuthenticated) {
+    return (
+      <LoginPreviewModal
+        isFullScreen
+        lang={lang}
+        users={allUsers}
+        onLogin={(selectedUser) => {
+          if (selectedUser) {
+            setCurrentUser(selectedUser);
+          }
+          setIsAuthenticated(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div className={`min-h-screen flex flex-col font-sans selection:bg-emerald-500 selection:text-white ${
       darkMode ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
     } transition-colors`}>
-      {/* Dual Row Top Header matching screenshot */}
+      {/* Dual Row Top Header */}
       <Header
         topNavMode={topNavMode}
         onSelectTopNav={(mode) => {
@@ -534,9 +864,10 @@ export default function App() {
         }}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode(!darkMode)}
-        onOpenDemoScenarios={() => setIsDemoModalOpen(true)}
         notificationPermission={notificationPermission}
         onRequestNotificationPermission={requestNotificationPermission}
+        onResetData={handleResetDemoData}
+        onLogout={() => setIsAuthenticated(false)}
       />
 
       {/* Browser Notification Prompt Banner */}
@@ -586,6 +917,9 @@ export default function App() {
             <TelematicsSimulator
               vehicles={vehicles}
               geofences={geofences}
+              alerts={alerts}
+              drivers={drivers}
+              trackers={trackers}
               onInjectPacket={handleSimulatorPacket}
               onTriggerAlert={(alert) => pushNewAlert(alert)}
               onUpdateVehicle={(vehId, patch) => {
@@ -632,6 +966,8 @@ export default function App() {
                 <DashboardView
                   vehicles={vehicles}
                   alerts={alerts}
+                  drivers={drivers}
+                  driverAwards={driverAwards}
                   currentUser={currentUser}
                   currentRole={currentUser.role}
                   lang={lang}
@@ -646,6 +982,7 @@ export default function App() {
                   onAcknowledgeAlert={(alertId) => {
                     setAlerts((prev) => prev.map((a) => a.id === alertId ? { ...a, acknowledged: true } : a));
                   }}
+                  onAwardDriverOfMonth={handleAwardDriverOfMonth}
                 />
               ) : activeSidebarTab === 'map' ? (
                 /* Primary FLOTTEMAESTRO Live GPS Map & Hub */
@@ -657,9 +994,34 @@ export default function App() {
                   onOpenReplay={handleOpenReplay}
                   onAddVehicle={() => setIsAddVehicleOpen(true)}
                   onToggleImmobilizer={handleToggleImmobilizer}
+                  onUpdateVehicleTelemetry={(vehId, patch) => {
+                    setVehicles((prev) =>
+                      prev.map((v) => (v.id === vehId ? { ...v, ...patch } : v))
+                    );
+                  }}
+                  onTriggerDemoAlert={(alert) => pushNewAlert(alert)}
                   lang={lang}
                   simulationTick={simulationTick}
                 />
+              ) : activeSidebarTab === 'vehicles' ? (
+                <div className="flex-1 overflow-y-auto">
+                  <VehicleList
+                    vehicles={vehicles}
+                    allTrackers={trackers}
+                    users={allUsers}
+                    currentRole={currentUser.role}
+                    lang={lang}
+                    onSaveVehicle={handleSaveVehicle}
+                    onDeleteVehicle={handleDeleteVehicle}
+                    onBindTracker={(vehId, trId) => handleBindTracker(trId, vehId)}
+                    onUnbindTracker={(vehId) => handleUnbindTracker(vehId, true)}
+                    onViewOnMap={(vehId) => {
+                      setSelectedVehicleId(vehId);
+                      setActiveSidebarTab('map');
+                    }}
+                    onNavigateTrackers={() => setActiveSidebarTab('trackers')}
+                  />
+                </div>
               ) : activeSidebarTab === 'trips' ? (
                 /* Trips & Replay default preview */
                 <TripReplayPlayer
@@ -669,20 +1031,18 @@ export default function App() {
                   lang={lang}
                 />
               ) : activeSidebarTab === 'trackers' ? (
-                <div className="flex-1 overflow-y-auto p-4 lg:p-6">
+                <div className="flex-1 overflow-y-auto">
                   <TrackerList
                     trackers={trackers}
                     vehicles={vehicles}
                     currentRole={currentUser.role}
                     lang={lang}
-                    onAddTracker={(tr) => setTrackers((p) => [{ ...tr, id: `tr-${Date.now()}` }, ...p])}
-                    onBindTracker={(trId, vehId) => {
-                      setVehicles((prev) => prev.map((v) => v.id === vehId ? { ...v, trackerId: trId } : v));
-                      setTrackers((prev) => prev.map((t) => t.id === trId ? { ...t, vehicleId: vehId } : t));
-                    }}
-                    onUnbindTracker={(trId) => {
-                      setTrackers((prev) => prev.map((t) => t.id === trId ? { ...t, vehicleId: undefined } : t));
-                    }}
+                    onAddTracker={handleAddTracker}
+                    onUpdateTracker={handleUpdateTracker}
+                    onDeleteTracker={handleDeleteTracker}
+                    onBindTracker={handleBindTracker}
+                    onUnbindTracker={(trId) => handleUnbindTracker(trId, false)}
+                    onNavigateVehicles={() => setActiveSidebarTab('vehicles')}
                   />
                 </div>
               ) : activeSidebarTab === 'geofences' ? (
@@ -691,7 +1051,56 @@ export default function App() {
                     geofences={geofences}
                     vehicles={vehicles}
                     lang={lang}
-                    onAddGeofence={(newZone) => setGeofences((prev) => [newZone, ...prev])}
+                    onAddGeofence={(newZone) => {
+                      setGeofences((prev) => [newZone, ...prev]);
+                      // Automatically check if any assigned vehicle is already outside/breaching the selected Moroccan city or region
+                      const targetIds = newZone.assignedVehicleIds || [];
+                      const assignedVehs = vehicles.filter((v) => targetIds.includes(v.id));
+                      const firstBreaching = assignedVehs.find((v) => {
+                        const res = evaluateGeofenceBreach(
+                          v.latitude,
+                          v.longitude,
+                          newZone.shapeType || 'polygon',
+                          newZone.center,
+                          newZone.radiusMeters,
+                          newZone.coordinates,
+                          newZone.ruleType || 'must_stay_inside',
+                          v.speedKmH,
+                          newZone.speedLimitKmH,
+                          newZone.multiPolygons
+                        );
+                        return res.isBreach;
+                      });
+
+                      if (firstBreaching) {
+                        const isEntry = newZone.ruleType === 'forbidden_to_enter';
+                        const areaLabel = newZone.city || newZone.name;
+                        pushNewAlert({
+                          id: `alt-geo-auto-${Date.now()}`,
+                          type: isEntry ? 'geofence_entry' : 'geofence_exit',
+                          severity: 'critical',
+                          vehicleId: firstBreaching.id,
+                          vehiclePlate: firstBreaching.plate,
+                          title: isEntry
+                            ? `INTRUSION VILLE/RÉGION INTERDITE : ${areaLabel}`
+                            : `DÉPASSEMENT DE VILLE/RÉGION DÉTECTÉ : ${areaLabel}`,
+                          titleAr: isEntry
+                            ? `دخول مدينة/جهة محظورة: ${areaLabel}`
+                            : `تجاوز حدود المدينة/الجهة المحددة: ${areaLabel}`,
+                          message: isEntry
+                            ? `Le véhicule ${firstBreaching.plate} circule dans la zone interdite (${areaLabel}).`
+                            : `Le véhicule ${firstBreaching.plate} (${firstBreaching.currentLocationName}) est en dépassement hors de : ${areaLabel}.`,
+                          messageAr: isEntry
+                            ? `المركبة ${firstBreaching.plate} تتواجد داخل النطاق المحظور (${areaLabel}).`
+                            : `المركبة ${firstBreaching.plate} تجاوزت حدود النطاق المسموح (${areaLabel}).`,
+                          timestamp: "À l'instant",
+                          latitude: firstBreaching.latitude,
+                          longitude: firstBreaching.longitude,
+                          acknowledged: false,
+                          speed: firstBreaching.speedKmH,
+                        });
+                      }
+                    }}
                     onUpdateGeofence={(updatedZone) => setGeofences((prev) => prev.map((z) => z.id === updatedZone.id ? updatedZone : z))}
                     onDeleteGeofence={(id) => setGeofences((prev) => prev.filter((z) => z.id !== id))}
                     onViewOnMap={(zoneId, vehId) => {
@@ -703,25 +1112,25 @@ export default function App() {
                       const isEntry = reason === 'entry';
                       const isSpeeding = reason === 'speeding';
                       const title = isEntry 
-                        ? `Alerte Zone Interdite : ${zoneName}`
+                        ? `Intrusion Ville/Région Interdite : ${zoneName}`
                         : isSpeeding
-                        ? `Excès de Vitesse en Zone : ${zoneName}`
-                        : `Sortie de Périmètre Non Autorisée : ${zoneName}`;
+                        ? `Excès de Vitesse (${zoneName})`
+                        : `Dépassement Ville/Région Non Autorisé : ${zoneName}`;
                       const titleAr = isEntry
-                        ? `إنذار منطقة محظورة: ${zoneName}`
+                        ? `إنذار دخول مدينة/جهة محظورة: ${zoneName}`
                         : isSpeeding
                         ? `تجاوز السرعة داخل النطاق: ${zoneName}`
-                        : `خروج غير مصرح به من النطاق: ${zoneName}`;
+                        : `تجاوز ومغادرة المدينة/الجهة المحددة: ${zoneName}`;
                       const message = isEntry
-                        ? `Le véhicule ${plate} a pénétré dans une zone d'exclusion non autorisée.`
+                        ? `Le véhicule ${plate} a franchi les limites de la ville/région interdite (${zoneName}).`
                         : isSpeeding
-                        ? `Le véhicule ${plate} dépasse la vitesse sectorielle autorisée (88 km/h > seuil).`
-                        : `Le véhicule assigné ${plate} a franchi la limite extérieure du périmètre surveillé.`;
+                        ? `Le véhicule ${plate} dépasse la vitesse maximale autorisée dans ${zoneName}.`
+                        : `Le véhicule assigné ${plate} a dépassé les frontières de la ville/région autorisée (${zoneName}).`;
                       const messageAr = isEntry
-                        ? `المركبة ${plate} دخلت إلى منطقة محظورة بدون تصريح.`
+                        ? `المركبة ${plate} دخلت إلى المدينة/الجهة المحظورة (${zoneName}).`
                         : isSpeeding
-                        ? `المركبة ${plate} تجاوزت السرعة المحددة داخل هذا النطاق.`
-                        : `المركبة المخصصة ${plate} تجاوزت حدود النطاق الجغرافي الخارجي.`;
+                        ? `المركبة ${plate} تجاوزت السرعة المحددة داخل (${zoneName}).`
+                        : `المركبة المخصصة ${plate} تجاوزت حدود المدينة/الجهة المسموح بها (${zoneName}).`;
                       
                       const breachAlert: AlertNotification = {
                         id: `alt-geo-${Date.now()}`,
@@ -766,6 +1175,7 @@ export default function App() {
                   <ReportsView
                     vehicles={vehicles}
                     alerts={alerts}
+                    drivers={drivers}
                     currentRole={currentUser.role}
                     lang={lang}
                   />
@@ -814,8 +1224,11 @@ export default function App() {
                 <DriverManagementView
                   drivers={drivers}
                   vehicles={vehicles}
+                  alerts={alerts}
                   lang={lang}
+                  currentAward={currentMonthAward}
                   onAssignDriver={handleAssignDriver}
+                  onAssignDriverVehicles={handleAssignDriverVehicles}
                   onAddDriver={handleAddDriver}
                   onUpdateDriver={handleUpdateDriver}
                 />
@@ -843,26 +1256,13 @@ export default function App() {
         )}
       </div>
 
-      {/* Floating Demo Scenarios Launcher */}
-      <button
-        onClick={() => setIsDemoModalOpen(true)}
-        className="fixed bottom-6 end-6 z-40 flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-emerald-600 hover:from-amber-400 hover:to-emerald-500 text-white font-bold text-xs shadow-2xl shadow-emerald-950/60 border border-white/20 transition-all hover:scale-105 active:scale-95 cursor-pointer group"
-        title="Ouvrir les scénarios de démonstration pour le client"
-      >
-        <Sparkles className="w-4 h-4 text-amber-200 animate-spin" />
-        <span className="tracking-wide">
-          {lang === 'ar' ? 'عرض حي للعميل (Scénarios)' : 'Scénarios Démo Client'}
-        </span>
-      </button>
-
-      {/* Client Demo Scenarios Modal */}
-      <ClientDemoModal
-        isOpen={isDemoModalOpen}
-        onClose={() => setIsDemoModalOpen(false)}
-        lang={lang}
-        onRunScenario={handleRunDemoScenario}
-        onOpenSimulator={() => setTopNavMode('simulator')}
-      />
+      {/* System Toast Feedback */}
+      {systemToast && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-slate-900 text-white border border-emerald-500/40 shadow-2xl text-xs font-bold">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{systemToast}</span>
+        </div>
+      )}
 
       {/* Add Vehicle Modal */}
       {isAddVehicleOpen && (
@@ -878,8 +1278,12 @@ export default function App() {
       {/* Preview Login Screen Modal */}
       {isLoginPreviewOpen && (
         <LoginPreviewModal
+          users={allUsers}
           onClose={() => setIsLoginPreviewOpen(false)}
-          onLogin={() => setIsLoginPreviewOpen(false)}
+          onLogin={(u) => {
+            if (u) setCurrentUser(u);
+            setIsLoginPreviewOpen(false);
+          }}
           lang={lang}
         />
       )}

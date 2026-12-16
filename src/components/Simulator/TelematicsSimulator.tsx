@@ -26,18 +26,23 @@ import {
   ShieldCheck,
   AlertOctagon
 } from 'lucide-react';
-import { Vehicle, AlertNotification, GeofenceZone, ActiveSidebarTab } from '../../types/fleet';
+import { Vehicle, AlertNotification, GeofenceZone, Driver, Tracker, ActiveSidebarTab } from '../../types/fleet';
 import { Language } from '../../i18n/translations';
 import { evaluateOdometerMaintenance, evaluateDriverRseCompliance } from '../../utils/telemetryLogic';
+import { AutomatedTelemetryTestSuite } from '../Testing/AutomatedTelemetryTestSuite';
 
 interface TelematicsSimulatorProps {
   vehicles: Vehicle[];
   geofences?: GeofenceZone[];
+  alerts?: AlertNotification[];
+  drivers?: Driver[];
+  trackers?: Tracker[];
   onInjectPacket: (vehicleId: string, speedDelta: number, fuelDelta: number) => void;
   onTriggerAlert?: (alert: AlertNotification) => void;
   onUpdateVehicle?: (vehicleId: string, patch: Partial<Vehicle>) => void;
   onNavigateTab?: (tab: ActiveSidebarTab) => void;
   lang: Language;
+  initialMode?: 'qa_test_suite' | 'scenarios_manual';
 }
 
 export interface ScenarioDefinition {
@@ -55,12 +60,17 @@ export interface ScenarioDefinition {
 export const TelematicsSimulator: React.FC<TelematicsSimulatorProps> = ({
   vehicles,
   geofences = [],
+  alerts = [],
+  drivers = [],
+  trackers = [],
   onInjectPacket,
   onTriggerAlert,
   onUpdateVehicle,
   onNavigateTab,
   lang,
+  initialMode = 'qa_test_suite',
 }) => {
+  const [activeMode, setActiveMode] = useState<'qa_test_suite' | 'scenarios_manual'>(initialMode);
   const [selectedVehId, setSelectedVehId] = useState(vehicles[0]?.id || 'veh-1');
   const [targetSpeed, setTargetSpeed] = useState(85);
   const [targetFuelPct, setTargetFuelPct] = useState(70);
@@ -401,11 +411,60 @@ export const TelematicsSimulator: React.FC<TelematicsSimulatorProps> = ({
         </div>
       </div>
 
-      {/* Main Grid: 1-Click Scenarios on Left, Custom Injector & Terminal on Right */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Sub-Mode Toggle: Automated QA Test Suite vs Manual Packet Injector */}
+      <div className="flex items-center justify-between bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          <button
+            onClick={() => setActiveMode('qa_test_suite')}
+            className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeMode === 'qa_test_suite'
+                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-950/40'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Activity className="w-4 h-4" />
+            <span>{lang === 'ar' ? 'بانتش الاختبارات الآلية ومحاكي التدفق (Automated QA)' : 'Suite de Tests Automatisés (Flux & Transitions UI)'}</span>
+            <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-white/20 text-white">7 Suites</span>
+          </button>
 
-        {/* LEFT COLUMN: 7 Quick Scenarios (7 cols) */}
-        <div className="lg:col-span-7 space-y-4">
+          <button
+            onClick={() => setActiveMode('scenarios_manual')}
+            className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeMode === 'scenarios_manual'
+                ? 'bg-emerald-600 text-white shadow-md shadow-emerald-950/40'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Sliders className="w-4 h-4" />
+            <span>{lang === 'ar' ? 'السيناريوهات الجاهزة وحقن الحزم اليدوي' : 'Scénarios 1 Clic & Injecteur Manuel'}</span>
+          </button>
+        </div>
+
+        <span className="hidden md:inline-flex text-[11px] font-mono text-slate-400 dark:text-slate-500 px-3">
+          Traccar Engine • Ingestion Socket Port 5027
+        </span>
+      </div>
+
+      {/* Conditional View: Test Suite vs Manual Grid */}
+      {activeMode === 'qa_test_suite' ? (
+        <AutomatedTelemetryTestSuite
+          vehicles={vehicles}
+          geofences={geofences}
+          alerts={alerts}
+          drivers={drivers}
+          trackers={trackers}
+          lang={lang}
+          onInjectPacket={onInjectPacket}
+          onTriggerAlert={onTriggerAlert}
+          onUpdateVehicle={onUpdateVehicle}
+          onNavigateTab={onNavigateTab}
+        />
+      ) : (
+        /* Main Grid: 1-Click Scenarios on Left, Custom Injector & Terminal on Right */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+          {/* LEFT COLUMN: 7 Quick Scenarios (7 cols) */}
+          <div className="lg:col-span-7 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-amber-500" />
@@ -647,9 +706,8 @@ export const TelematicsSimulator: React.FC<TelematicsSimulatorProps> = ({
           </div>
 
         </div>
-
       </div>
-
-    </div>
+    )}
+  </div>
   );
 };

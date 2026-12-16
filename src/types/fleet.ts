@@ -23,6 +23,7 @@ export interface Vehicle {
   year: number;
   type: VehicleType;
   department: string;
+  division?: string;
   fleetGroup?: string;
   status: VehicleStatus; // active (moving), idle, stopped, offline
   trackerId?: string;
@@ -92,18 +93,45 @@ export interface AlertNotification {
 
 export type GeofenceRuleType = 'must_stay_inside' | 'forbidden_to_enter' | 'monitored_all';
 
+export type GeofenceScopeType = 'city' | 'region' | 'custom';
+
+export interface GeoJSONPolygonGeometry {
+  type: 'Polygon' | 'MultiPolygon';
+  coordinates: number[][][] | number[][][][]; // RFC 7946 [lng, lat] rings
+}
+
+export interface GeoJSONGeofenceFeature {
+  type: 'Feature';
+  properties: {
+    id: string;
+    name: string;
+    nameAr?: string;
+    scopeType: GeofenceScopeType;
+    adminLevel: 'city' | 'region' | 'custom';
+    regionName?: string;
+    speedLimitKmH?: number;
+    ruleType?: GeofenceRuleType;
+  };
+  geometry: GeoJSONPolygonGeometry;
+}
+
 export interface GeofenceZone {
   id: string;
   name: string;
   nameAr: string;
   type: 'allowed' | 'restricted' | 'depot';
   color: string;
-  coordinates: [number, number][]; // [lat, lng] array
+  coordinates: [number, number][]; // [lat, lng] array for Leaflet polygon
+  multiPolygons?: [number, number][][]; // Multiple city/region polygons when multi-selecting cities or regions
+  geoJsonFeature?: GeoJSONGeofenceFeature; // RFC 7946 GeoJSON Feature mapped from selected Moroccan city/region
   description: string;
   descriptionAr: string;
   center?: [number, number]; // [lat, lng]
   radiusMeters?: number; // For circle geofences
   shapeType?: 'circle' | 'polygon';
+  scopeType?: GeofenceScopeType; // 'city' | 'region' | 'custom'
+  selectedCities?: string[]; // IDs or names of selected Moroccan cities
+  selectedRegions?: string[]; // IDs or names of selected Moroccan regions
   speedLimitKmH?: number;
   assignedVehicleIds?: string[]; // IDs of vehicles affected by this geofence
   ruleType?: GeofenceRuleType; // 'must_stay_inside' (cannot leave) | 'forbidden_to_enter' (no-go zone) | 'monitored_all'
@@ -148,7 +176,9 @@ export interface Driver {
   medicalCheckupDate: string; // "2026-08-20"
   status: 'driving' | 'rest' | 'on_break' | 'off_duty';
   department: string;
-  assignedVehicleId?: string; // vehicle id currently bound to
+  division?: string;
+  assignedVehicleId?: string; // Primary / currently active vehicle
+  assignedVehicleIds?: string[]; // 1-to-many dedicated vehicles assigned to this chauffeur
   avatar?: string;
   
   // Performance metrics
@@ -173,9 +203,28 @@ export interface Driver {
   complianceStatus: 'compliant' | 'break_needed' | 'exceeded';
 }
 
+export interface DriverAward {
+  id: string;
+  monthKey: string; // e.g. "2026-12"
+  monthLabel: string; // e.g. "Décembre 2026"
+  driverId: string;
+  driverName: string;
+  department: string;
+  division: string;
+  compositeScore: number;
+  ecoScore: number;
+  fuelEfficiencyL100km: number;
+  violationsCount: number;
+  totalDistanceKm: number;
+  awardedBy: string;
+  awardedAt: string;
+  note?: string;
+}
+
 export type ActiveSidebarTab = 
   | 'dashboard'
   | 'map' 
+  | 'vehicles'
   | 'trips' 
   | 'trackers' 
   | 'geofences' 

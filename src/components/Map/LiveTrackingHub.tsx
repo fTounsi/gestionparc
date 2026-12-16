@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import L from 'leaflet';
+import L from '../../utils/leafletInit';
+import 'leaflet.markercluster';
+import 'leaflet.markercluster/dist/MarkerCluster.css';
+import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
 import { 
   Radio, 
   Building2, 
@@ -34,10 +37,117 @@ import {
   PanelRightOpen,
   Sparkles,
   ShieldAlert,
-  Check
+  Check,
+  Pause,
+  RotateCcw,
+  SlidersHorizontal,
+  Globe,
+  Mountain
 } from 'lucide-react';
-import { Vehicle, ViewLayoutMode, GeofenceZone } from '../../types/fleet';
+import { Vehicle, ViewLayoutMode, GeofenceZone, AlertNotification } from '../../types/fleet';
 import { Language, translations } from '../../i18n/translations';
+import { LiveClientDemoBar } from './LiveClientDemoBar';
+
+// Format minutes from midnight (0..1440) to "HH:MM"
+function formatMinutesToHHMM(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(1440, Math.round(totalMinutes)));
+  const hours = Math.floor(clamped / 60);
+  const mins = clamped % 60;
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+}
+
+// Compute each vehicle's operational shift window and historical positions across a 24h timeline
+function projectVehiclesForTimeRange(
+  allVehicles: Vehicle[],
+  startMin: number,
+  endMin: number
+): {
+  activeVehiclesInWindow: Vehicle[];
+  trailsByVehicleId: Record<string, [number, number][]>;
+} {
+  const isFullRange = startMin <= 0 && endMin >= 1440;
+  if (isFullRange) {
+    return {
+      activeVehiclesInWindow: allVehicles,
+      trailsByVehicleId: {},
+    };
+  }
+
+  const activeVehiclesInWindow: Vehicle[] = [];
+  const trailsByVehicleId: Record<string, [number, number][]> = {};
+
+  allVehicles.forEach((v, idx) => {
+    // Deterministic daily activity window per vehicle based on type and index
+    let shiftStart = 360; // 06:00
+    let shiftEnd = 1320; // 22:00
+
+    if (v.type === 'truck') {
+      shiftStart = (idx % 3) * 120; // 00:00, 02:00, or 04:00
+      shiftEnd = Math.min(1440, shiftStart + 1080); // 18h corridor window
+    } else if (v.type === 'van' || v.type === 'pickup') {
+      shiftStart = 360 + (idx % 3) * 60; // 06:00, 07:00, 08:00
+      shiftEnd = 1140 + (idx % 3) * 60; // 19:00, 20:00, 21:00
+    } else {
+      shiftStart = 450 + (idx % 2) * 30; // 07:30, 08:00
+      shiftEnd = 1080 + (idx % 3) * 60; // 18:00, 19:00, 20:00
+    }
+
+    // Check if the vehicle reported positions during [startMin, endMin]
+    const overlapStart = Math.max(startMin, shiftStart);
+    const overlapEnd = Math.min(endMin, shiftEnd);
+    if (overlapEnd < overlapStart) {
+      return;
+    }
+
+    // Calculate historical position offset at overlapStart, mid, and overlapEnd
+    const headingRad = ((v.headingDeg || 45) * Math.PI) / 180;
+    const maxDailyRadiusDeg = v.type === 'truck' ? 0.085 : 0.042;
+    const shiftSpan = Math.max(60, shiftEnd - shiftStart);
+
+    const progressStart = Math.max(0, Math.min(1, (overlapStart - shiftStart) / shiftSpan));
+    const progressMid = Math.max(0, Math.min(1, ((overlapStart + overlapEnd) / 2 - shiftStart) / shiftSpan));
+    const progressEnd = Math.max(0, Math.min(1, (overlapEnd - shiftStart) / shiftSpan));
+
+    const pointAtProgress = (p: number): [number, number] => {
+      // At p = 1.0, vehicle reaches its latest live position [v.latitude, v.longitude]
+      const delta = (1 - p) * maxDailyRadiusDeg;
+      const curveOffset = Math.sin(p * Math.PI) * (maxDailyRadiusDeg * 0.22);
+      const lat = Number((v.latitude - Math.cos(headingRad) * delta + Math.sin(headingRad) * curveOffset).toFixed(5));
+      const lng = Number((v.longitude - Math.sin(headingRad) * delta - Math.cos(headingRad) * curveOffset).toFixed(5));
+      return [lat, lng];
+    };
+
+    const startCoord = pointAtProgress(progressStart);
+    const midCoord = pointAtProgress(progressMid);
+    const endCoord = pointAtProgress(progressEnd);
+
+    trailsByVehicleId[v.id] = [startCoord, midCoord, endCoord];
+
+    const speedFactor = 0.75 + 0.25 * Math.sin(progressEnd * Math.PI);
+    const projectedSpeed =
+      v.status === 'offline'
+        ? 0
+        : v.speedKmH > 0
+        ? Math.max(12, Math.round(v.speedKmH * speedFactor))
+        : idx % 2 === 0
+        ? 48
+        : 0;
+
+    activeVehiclesInWindow.push({
+      ...v,
+      latitude: endCoord[0],
+      longitude: endCoord[1],
+      speedKmH: projectedSpeed,
+      status: projectedSpeed > 5 ? 'active' : v.status === 'offline' ? 'offline' : 'idle',
+      lastUpdate: `${formatMinutesToHHMM(overlapEnd)} (${formatMinutesToHHMM(startMin)}–${formatMinutesToHHMM(endMin)})`,
+    });
+  });
+
+  return {
+    activeVehiclesInWindow,
+    trailsByVehicleId,
+  };
+}
 
 interface LiveTrackingHubProps {
   vehicles: Vehicle[];
@@ -47,6 +157,8 @@ interface LiveTrackingHubProps {
   onOpenReplay: (vehicleId: string) => void;
   onAddVehicle: () => void;
   onToggleImmobilizer: (vehicleId: string) => void;
+  onUpdateVehicleTelemetry?: (vehicleId: string, patch: Partial<Vehicle>) => void;
+  onTriggerDemoAlert?: (alert: AlertNotification) => void;
   lang: Language;
   simulationTick: number;
 }
@@ -59,6 +171,8 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
   onOpenReplay,
   onAddVehicle,
   onToggleImmobilizer,
+  onUpdateVehicleTelemetry,
+  onTriggerDemoAlert,
   lang,
   simulationTick,
 }) => {
@@ -71,8 +185,17 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
   const [selectedFleetGroup, setSelectedFleetGroup] = useState('all');
   const [sortBy, setSortBy] = useState<'plate' | 'speed' | 'fuel' | 'km'>('plate');
   const [enableClusters, setEnableClusters] = useState(true);
-  const [mapTileStyle, setMapTileStyle] = useState<'standard' | 'satellite' | 'dark'>('standard');
+  const [showIdleVehicles, setShowIdleVehicles] = useState(true);
+  const [mapZoom, setMapZoom] = useState(11);
+  const [mapMoveTick, setMapMoveTick] = useState(0);
+  const [mapTileStyle, setMapTileStyle] = useState<'standard' | 'satellite' | 'topographic'>('standard');
   const [inspectionVehicle, setInspectionVehicle] = useState<Vehicle | null>(null);
+  const [activeDemoRoutePolyline, setActiveDemoRoutePolyline] = useState<[number, number][]>([]);
+
+  // Time Range Slider State (in minutes from 00:00 = 0 to 24:00 = 1440)
+  const [timeRangeStart, setTimeRangeStart] = useState<number>(0);
+  const [timeRangeEnd, setTimeRangeEnd] = useState<number>(1440);
+  const [isTimePlaying, setIsTimePlaying] = useState<boolean>(false);
 
   // Fullscreen & Control Room State
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -83,13 +206,37 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
   const fullscreenContainerRef = useRef<HTMLDivElement>(null);
   const previousLayoutModeRef = useRef<ViewLayoutMode>('split');
 
+  // Project vehicles for the active Time Range Slider interval
+  const isFullTimeRange = timeRangeStart === 0 && timeRangeEnd === 1440;
+  const { activeVehiclesInWindow: timeFilteredVehicles, trailsByVehicleId } = React.useMemo(
+    () => projectVehiclesForTimeRange(vehicles, timeRangeStart, timeRangeEnd),
+    [vehicles, timeRangeStart, timeRangeEnd]
+  );
+
+  // Animate Time Range Slider window when Play is active
+  useEffect(() => {
+    if (!isTimePlaying) return;
+    const interval = setInterval(() => {
+      setTimeRangeStart((prevStart) => {
+        const windowSize = 180; // 3-hour moving window
+        const nextStart = prevStart + 60 >= 1440 - windowSize ? 0 : prevStart + 60;
+        setTimeRangeEnd(nextStart + windowSize);
+        return nextStart;
+      });
+    }, 1400);
+    return () => clearInterval(interval);
+  }, [isTimePlaying]);
+
   // Selected vehicle object
-  const activeVehicle = vehicles.find((v) => v.id === selectedVehicleId) || vehicles[0];
+  const activeVehicle = timeFilteredVehicles.find((v) => v.id === selectedVehicleId) || timeFilteredVehicles[0] || vehicles[0];
 
   // Leaflet refs
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const clusterGroupRef = useRef<L.MarkerClusterGroup | null>(null);
+  const unclusteredLayerRef = useRef<L.LayerGroup | null>(null);
+  const geofencesLayerRef = useRef<L.LayerGroup | null>(null);
+  const vehicleMarkersMapRef = useRef<Record<string, L.Marker>>({});
   const tileLayerRef = useRef<L.TileLayer | null>(null);
 
   // Live Control Room Clock
@@ -208,24 +355,34 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
     };
   }, [isFullscreen, layoutMode, isFullscreenHUDOpen]);
 
-  // Fly to vehicle on map
+  // Fly to vehicle on map (unclustering / spiderfying via Leaflet MarkerCluster if needed)
   const handleFlyToVehicle = (v: Vehicle) => {
     onSelectVehicle(v.id);
-    mapRef.current?.flyTo([v.latitude, v.longitude], 16, { animate: true, duration: 1.2 });
+    const targetMarker = vehicleMarkersMapRef.current[v.id];
+    if (enableClusters && clusterGroupRef.current && targetMarker && mapRef.current?.hasLayer(clusterGroupRef.current)) {
+      clusterGroupRef.current.zoomToShowLayer(targetMarker, () => {
+        mapRef.current?.flyTo([v.latitude, v.longitude], Math.max(mapRef.current.getZoom(), 16), {
+          animate: true,
+          duration: 0.9,
+        });
+      });
+    } else {
+      mapRef.current?.flyTo([v.latitude, v.longitude], 16, { animate: true, duration: 1.2 });
+    }
   };
 
-  // Counts
-  const movingCount = vehicles.filter((v) => v.status === 'active' && v.speedKmH > 5).length;
-  const idleCount = vehicles.filter((v) => v.status === 'idle' || (v.ignition && v.speedKmH <= 5)).length;
-  const stoppedCount = vehicles.filter((v) => v.status === 'stopped' || (!v.ignition && v.speedKmH === 0 && v.status !== 'offline')).length;
-  const offlineCount = vehicles.filter((v) => v.status === 'offline').length;
-  const totalFleetDistanceToday = vehicles.reduce((sum, v) => sum + v.todayDistanceKm, 0);
+  // Counts (reflecting vehicles active in the selected time range)
+  const movingCount = timeFilteredVehicles.filter((v) => v.status === 'active' && v.speedKmH > 5).length;
+  const idleCount = timeFilteredVehicles.filter((v) => v.status === 'idle' || (v.ignition && v.speedKmH <= 5)).length;
+  const stoppedCount = timeFilteredVehicles.filter((v) => v.status === 'stopped' || (!v.ignition && v.speedKmH === 0 && v.status !== 'offline')).length;
+  const offlineCount = timeFilteredVehicles.filter((v) => v.status === 'offline').length;
+  const totalFleetDistanceToday = timeFilteredVehicles.reduce((sum, v) => sum + v.todayDistanceKm, 0);
   const avgFleetSpeed = Math.round(
-    vehicles.filter((v) => v.speedKmH > 0).reduce((sum, v) => sum + v.speedKmH, 0) / (movingCount || 1)
+    timeFilteredVehicles.filter((v) => v.speedKmH > 0).reduce((sum, v) => sum + v.speedKmH, 0) / (movingCount || 1)
   );
 
-  // Filtering vehicles
-  const filteredVehicles = vehicles
+  // Filtering vehicles (respecting Time Range Slider + Search + Status Filter)
+  const filteredVehicles = timeFilteredVehicles
     .filter((v) => {
       const matchSearch =
         v.plate.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -257,7 +414,7 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
     });
 
   // Filtered vehicles for control room HUD
-  const controlRoomVehicles = vehicles.filter((v) => {
+  const controlRoomVehicles = timeFilteredVehicles.filter((v) => {
     if (!controlRoomSearch.trim()) return true;
     const q = controlRoomSearch.toLowerCase();
     return (
@@ -286,13 +443,104 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
       L.control.zoom({ position: 'bottomright' }).addTo(map);
 
       // Tile layers
-      const tile = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-        maxZoom: 19,
-      }).addTo(map);
+      const tile = L.tileLayer(
+        mapTileStyle === 'satellite'
+          ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+          : mapTileStyle === 'topographic'
+          ? 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png'
+          : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+        {
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+          maxZoom: mapTileStyle === 'topographic' ? 17 : 19,
+        }
+      ).addTo(map);
 
       tileLayerRef.current = tile;
-      markersLayerRef.current = L.layerGroup().addTo(map);
+      geofencesLayerRef.current = L.layerGroup().addTo(map);
+      unclusteredLayerRef.current = L.layerGroup();
+
+      // Create Leaflet MarkerClusterGroup instance with custom fleet telematics cluster icon
+      const createClusterGroup = () =>
+        L.markerClusterGroup({
+          maxClusterRadius: 70,
+          spiderfyOnMaxZoom: true,
+          showCoverageOnHover: true,
+          zoomToBoundsOnClick: true,
+          animate: true,
+          animateAddingMarkers: false,
+          disableClusteringAtZoom: 16,
+          chunkedLoading: true,
+          polygonOptions: {
+            fillColor: '#10b981',
+            color: '#059669',
+            weight: 2,
+            opacity: 0.75,
+            fillOpacity: 0.14,
+            dashArray: '4, 4',
+          },
+          iconCreateFunction: (cluster) => {
+            const childMarkers = cluster.getAllChildMarkers() as (L.Marker & { vehicleData?: Vehicle })[];
+            const count = cluster.getChildCount();
+            const clusterVehicles = childMarkers
+              .map((m) => m.vehicleData)
+              .filter((v): v is Vehicle => Boolean(v));
+
+            const movingInCluster = clusterVehicles.filter((v) => v.status === 'active' && v.speedKmH > 5).length;
+            const idleInCluster = clusterVehicles.filter(
+              (v) => v.status === 'idle' || (v.ignition && v.speedKmH <= 5)
+            ).length;
+
+            let themeGradient = 'bg-gradient-to-br from-emerald-600 via-teal-700 to-cyan-800';
+            let ringColor = 'ring-emerald-500/40 text-emerald-400';
+            let haloColor = 'bg-emerald-500/20';
+
+            if (movingInCluster === 0 && idleInCluster > 0) {
+              themeGradient = 'bg-gradient-to-br from-amber-500 to-amber-700';
+              ringColor = 'ring-amber-500/40 text-amber-300';
+              haloColor = 'bg-amber-500/20';
+            } else if (movingInCluster === 0 && idleInCluster === 0) {
+              themeGradient = 'bg-gradient-to-br from-slate-700 to-slate-900';
+              ringColor = 'ring-slate-500/40 text-slate-300';
+              haloColor = 'bg-slate-500/20';
+            }
+
+            const sizePx = count < 5 ? 44 : count < 15 ? 50 : 56;
+            const samplePlates = clusterVehicles.slice(0, 4).map((v) => v.plateCode).join(', ');
+            const moreText = clusterVehicles.length > 4 ? ` +${clusterVehicles.length - 4}` : '';
+
+            const clusterHtml = `
+              <div class="relative flex items-center justify-center cursor-pointer select-none group" title="${count} véhicules (${samplePlates}${moreText})">
+                <div class="absolute -inset-2 rounded-full ${haloColor} animate-pulse"></div>
+                <div class="relative flex flex-col items-center justify-center rounded-full ${themeGradient} text-white shadow-2xl border-2 border-white ring-4 ${ringColor} transition-transform hover:scale-115 active:scale-95" style="width: ${sizePx}px; height: ${sizePx}px;">
+                  <span class="text-base font-black font-mono leading-none tracking-tight">${count}</span>
+                  <span class="text-[8px] uppercase tracking-wider font-extrabold opacity-90">UNITÉS</span>
+                  ${
+                    movingInCluster > 0
+                      ? `<span class="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-emerald-400 text-slate-950 font-mono text-[9px] font-black border border-white shadow-xs">${movingInCluster}</span>`
+                      : ''
+                  }
+                </div>
+              </div>
+            `;
+
+            return L.divIcon({
+              className: 'custom-vehicle-cluster-marker',
+              html: clusterHtml,
+              iconSize: L.point(sizePx, sizePx),
+              iconAnchor: L.point(sizePx / 2, sizePx / 2),
+            });
+          },
+        });
+
+      clusterGroupRef.current = createClusterGroup().addTo(map);
+
+      map.on('zoomend', () => {
+        setMapZoom(map.getZoom());
+      });
+      map.on('moveend', () => {
+        setMapMoveTick((prev) => prev + 1);
+      });
+
       mapRef.current = map;
     }
 
@@ -300,85 +548,110 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
+        clusterGroupRef.current = null;
+        unclusteredLayerRef.current = null;
+        geofencesLayerRef.current = null;
       }
     };
   }, []);
 
-  // Update Map Tile Layer based on tile style
+  // Update Map Tile Layer based on tile style ('standard' | 'satellite' | 'topographic')
   useEffect(() => {
     if (!mapRef.current || !tileLayerRef.current) return;
     mapRef.current.removeLayer(tileLayerRef.current);
 
     let newUrl = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+    let tileClassName = '';
+    let maxZoom = 19;
+    let tileAttribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+
     if (mapTileStyle === 'satellite') {
       newUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-    } else if (mapTileStyle === 'dark') {
-      newUrl = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+      tileAttribution = 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP';
+    } else if (mapTileStyle === 'topographic') {
+      newUrl = 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png';
+      maxZoom = 17;
+      tileAttribution = 'Map data: &copy; OpenStreetMap contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)';
     }
 
     const newTile = L.tileLayer(newUrl, {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
+      attribution: tileAttribution,
+      maxZoom,
+      className: tileClassName,
     }).addTo(mapRef.current);
+
+    // Fallback to Esri World Topographic Map if OpenTopoMap tile server is unreachable at high zoom
+    if (mapTileStyle === 'topographic') {
+      let switchedToFallback = false;
+      newTile.on('tileerror', () => {
+        if (!switchedToFallback && mapRef.current) {
+          switchedToFallback = true;
+          newTile.setUrl('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}');
+        }
+      });
+    }
 
     tileLayerRef.current = newTile;
   }, [mapTileStyle]);
 
-  // Update Markers
+  // Update Markers with Leaflet MarkerCluster (L.MarkerClusterGroup) and Idle Filter
   useEffect(() => {
-    if (!markersLayerRef.current || !mapRef.current) return;
-    markersLayerRef.current.clearLayers();
+    const map = mapRef.current;
+    const clusterGroup = clusterGroupRef.current;
+    const unclusteredLayer = unclusteredLayerRef.current;
+    const geofencesLayer = geofencesLayerRef.current;
+    if (!map || !clusterGroup || !unclusteredLayer || !geofencesLayer) return;
 
-    // 1. Draw Simulated Clusters in Casablanca city core if enabled
-    if (enableClusters) {
-      // 5 UNITS Cluster in Central Casablanca
-      const cluster5Icon = L.divIcon({
-        className: 'custom-vehicle-marker',
-        html: `
-          <div class="flex items-center justify-center cursor-pointer">
-            <div class="w-12 h-12 rounded-full bg-teal-800 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg border-2 border-white ring-4 ring-teal-500/30">
-              <span class="text-sm font-black leading-none">5</span>
-              <span class="text-[8px] uppercase tracking-wider font-semibold opacity-90">${lang === 'ar' ? 'مركبات' : 'UNITÉS'}</span>
-            </div>
-          </div>
-        `,
-        iconSize: [48, 48],
-        iconAnchor: [24, 24],
-      });
-      const cluster5 = L.marker([33.5680, -7.6180], { icon: cluster5Icon });
-      cluster5.on('click', () => {
-        mapRef.current?.setView([33.5680, -7.6180], 14, { animate: true });
-      });
-      markersLayerRef.current.addLayer(cluster5);
+    clusterGroup.clearLayers();
+    unclusteredLayer.clearLayers();
+    geofencesLayer.clearLayers();
+    vehicleMarkersMapRef.current = {};
 
-      // 2 UNITS Cluster near Bouskoura
-      const cluster2Icon = L.divIcon({
-        className: 'custom-vehicle-marker',
-        html: `
-          <div class="flex items-center justify-center cursor-pointer">
-            <div class="w-11 h-11 rounded-full bg-emerald-700 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg border-2 border-white ring-4 ring-emerald-500/30">
-              <span class="text-sm font-black leading-none">2</span>
-              <span class="text-[8px] uppercase tracking-wider font-semibold opacity-90">${lang === 'ar' ? 'مركبات' : 'UNITÉS'}</span>
-            </div>
-          </div>
-        `,
-        iconSize: [44, 44],
-        iconAnchor: [22, 22],
+    // Filter vehicles to show on map respecting Time Range Slider and showIdleVehicles toggle
+    const mapVehicles = timeFilteredVehicles.filter((v) => {
+      const isIdle = v.status === 'idle' || (v.ignition && v.speedKmH <= 5);
+      if (!showIdleVehicles && isIdle) {
+        return false;
+      }
+      return true;
+    });
+
+    // If a custom time interval is selected, draw historical movement trails on the map
+    if (!isFullTimeRange) {
+      mapVehicles.forEach((v) => {
+        const trail = trailsByVehicleId[v.id];
+        if (trail && trail.length >= 2) {
+          const isSelected = v.id === selectedVehicleId;
+          const trailLine = L.polyline(trail, {
+            color: isSelected ? '#10b981' : '#0284c7',
+            weight: isSelected ? 3.5 : 2,
+            opacity: isSelected ? 0.85 : 0.5,
+            dashArray: '5, 5',
+          });
+          geofencesLayer.addLayer(trailLine);
+        }
       });
-      const cluster2 = L.marker([33.5120, -7.6490], { icon: cluster2Icon });
-      cluster2.on('click', () => {
-        mapRef.current?.setView([33.5120, -7.6490], 14, { animate: true });
-      });
-      markersLayerRef.current.addLayer(cluster2);
     }
 
-    // 2. Individual Vehicle Markers
-    vehicles.forEach((v) => {
+    // If an active OSRM road route or 60s guided scenario polyline is loaded, draw it on the map
+    if (activeDemoRoutePolyline.length >= 2) {
+      const routeLine = L.polyline(activeDemoRoutePolyline, {
+        color: '#059669',
+        weight: 4,
+        opacity: 0.78,
+        dashArray: '8, 6',
+      });
+      geofencesLayer.addLayer(routeLine);
+    }
+
+    // Build Individual Vehicle Markers
+    const createdMarkers: L.Marker[] = [];
+
+    mapVehicles.forEach((v) => {
       const isSelected = v.id === selectedVehicleId;
       const isMoving = v.status === 'active' && v.speedKmH > 5;
       const isIdle = v.status === 'idle' || (v.ignition && v.speedKmH <= 5);
       const isStopped = v.status === 'stopped' || (!v.ignition && v.status !== 'offline');
-      const isOffline = v.status === 'offline';
 
       const statusColor = isMoving
         ? 'bg-emerald-500'
@@ -423,22 +696,44 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
         iconAnchor: [55, 18],
       });
 
-      const marker = L.marker([v.latitude, v.longitude], { icon });
+      const marker = L.marker([v.latitude, v.longitude], { icon }) as L.Marker & { vehicleData?: Vehicle };
+      marker.vehicleData = v;
 
       marker.on('click', () => {
         onSelectVehicle(v.id);
         setInspectionVehicle(v);
-        mapRef.current?.panTo([v.latitude, v.longitude], { animate: true });
+        map.panTo([v.latitude, v.longitude], { animate: true });
       });
 
-      markersLayerRef.current?.addLayer(marker);
+      vehicleMarkersMapRef.current[v.id] = marker;
+      createdMarkers.push(marker);
     });
 
-    // 3. Draw Geofence Perimeters on Map
+    // Add markers either to Leaflet MarkerClusterGroup or unclustered LayerGroup based on toggle
+    if (enableClusters) {
+      if (map.hasLayer(unclusteredLayer)) {
+        map.removeLayer(unclusteredLayer);
+      }
+      if (!map.hasLayer(clusterGroup)) {
+        map.addLayer(clusterGroup);
+      }
+      clusterGroup.addLayers(createdMarkers);
+    } else {
+      if (map.hasLayer(clusterGroup)) {
+        map.removeLayer(clusterGroup);
+      }
+      if (!map.hasLayer(unclusteredLayer)) {
+        map.addLayer(unclusteredLayer);
+      }
+      createdMarkers.forEach((m) => unclusteredLayer.addLayer(m));
+    }
+
+    // Draw Geofence Perimeters on Map (including Moroccan multi-polygon / regional boundaries)
     geofences.forEach((zone) => {
       const isRestricted = zone.type === 'restricted';
       const isDepot = zone.type === 'depot';
       const zoneColor = zone.color || (isRestricted ? '#ef4444' : isDepot ? '#2563eb' : '#059669');
+      const tooltipHtml = `<b>${zone.name}</b><br/><span style="font-size:10px">${zone.assignedVehicleIds?.length || 0} véhicules affectés</span>`;
 
       if (zone.shapeType === 'circle' && zone.center && zone.radiusMeters) {
         const circle = L.circle(zone.center, {
@@ -449,8 +744,22 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
           fillOpacity: 0.12,
           dashArray: isRestricted ? '5, 5' : undefined,
         });
-        circle.bindTooltip(`<b>${zone.name}</b><br/><span style="font-size:10px">${zone.assignedVehicleIds?.length || 0} véhicules affectés</span>`, { sticky: true });
-        markersLayerRef.current?.addLayer(circle);
+        circle.bindTooltip(tooltipHtml, { sticky: true });
+        geofencesLayer.addLayer(circle);
+      } else if (zone.multiPolygons && zone.multiPolygons.length > 0) {
+        zone.multiPolygons.forEach((ring) => {
+          if (ring.length >= 3) {
+            const poly = L.polygon(ring, {
+              color: zoneColor,
+              weight: 2,
+              fillColor: zoneColor,
+              fillOpacity: 0.12,
+              dashArray: isRestricted ? '5, 5' : undefined,
+            });
+            poly.bindTooltip(tooltipHtml, { sticky: true });
+            geofencesLayer.addLayer(poly);
+          }
+        });
       } else if (zone.coordinates && zone.coordinates.length >= 3) {
         const poly = L.polygon(zone.coordinates, {
           color: zoneColor,
@@ -459,16 +768,16 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
           fillOpacity: 0.12,
           dashArray: isRestricted ? '5, 5' : undefined,
         });
-        poly.bindTooltip(`<b>${zone.name}</b><br/><span style="font-size:10px">${zone.assignedVehicleIds?.length || 0} véhicules affectés</span>`, { sticky: true });
-        markersLayerRef.current?.addLayer(poly);
+        poly.bindTooltip(tooltipHtml, { sticky: true });
+        geofencesLayer.addLayer(poly);
       }
     });
-  }, [vehicles, geofences, selectedVehicleId, enableClusters, simulationTick]);
+  }, [timeFilteredVehicles, trailsByVehicleId, isFullTimeRange, activeDemoRoutePolyline, geofences, selectedVehicleId, enableClusters, showIdleVehicles, simulationTick, lang]);
 
-  // Fit all vehicles in view
+  // Fit all active vehicles in view
   const handleFitFleet = () => {
-    if (!mapRef.current || vehicles.length === 0) return;
-    const bounds = L.latLngBounds(vehicles.map((v) => [v.latitude, v.longitude]));
+    if (!mapRef.current || timeFilteredVehicles.length === 0) return;
+    const bounds = L.latLngBounds(timeFilteredVehicles.map((v) => [v.latitude, v.longitude]));
     mapRef.current.fitBounds(bounds, { padding: [60, 60] });
   };
 
@@ -573,6 +882,232 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
         </div>
       </div>
 
+      {/* 1.25. LIVE CLIENT DEMONSTRATION SUITE (OSRM Real Roads, Direct Device GPS, 60s Guided Storyline) */}
+      <LiveClientDemoBar
+        vehicles={vehicles}
+        selectedVehicleId={selectedVehicleId}
+        onSelectVehicle={onSelectVehicle}
+        onUpdateVehicleTelemetry={(vehId, patch, routePoly) => {
+          if (routePoly !== undefined) {
+            setActiveDemoRoutePolyline(routePoly);
+          }
+          if (Object.keys(patch).length > 0) {
+            onUpdateVehicleTelemetry?.(vehId, patch);
+          }
+        }}
+        onTriggerDemoAlert={(alert) => onTriggerDemoAlert?.(alert)}
+        onPanMapTo={(lat, lng, zoom) => {
+          if (mapRef.current) {
+            if (zoom) {
+              mapRef.current.setView([lat, lng], zoom, { animate: true });
+            } else {
+              mapRef.current.panTo([lat, lng], { animate: true });
+            }
+          }
+        }}
+        lang={lang}
+      />
+
+      {/* 1.5. BARRE DE DÉFILEMENT TEMPORELLE (Time Range Slider) above LiveTrackingHub */}
+      <div className="px-4 lg:px-6 mb-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-2xs flex flex-col gap-3">
+          {/* Top Row: Label, Active Time Window Badge, Vehicle Count, and Quick Presets */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                <SlidersHorizontal className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-extrabold text-slate-900 dark:text-white tracking-tight">
+                    {lang === 'ar'
+                      ? 'شريط النطاق الزمني لمواقع المركبات (Time Range Slider)'
+                      : lang === 'en'
+                      ? 'Vehicle Positions Time Range Slider'
+                      : 'Barre de Défilement Temporelle des Positions (Time Range)'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold border ${
+                      isFullTimeRange
+                        ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                    }`}
+                  >
+                    {formatMinutesToHHMM(timeRangeStart)} → {formatMinutesToHHMM(timeRangeEnd)}
+                    {isFullTimeRange
+                      ? lang === 'ar'
+                        ? ' • مباشر (24 ساعة)'
+                        : ' • Temps Réel (24h)'
+                      : ` • ${Math.round(((timeRangeEnd - timeRangeStart) / 60) * 10) / 10}h`}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {lang === 'ar'
+                    ? `عرض المركبات النشطة خلال الفترة المحددة: ${timeFilteredVehicles.length} من أصل ${vehicles.length} مركبة`
+                    : `Visualisation filtrée sur l'intervalle : ${timeFilteredVehicles.length} sur ${vehicles.length} véhicules ayant transmis une position`}
+                </p>
+              </div>
+            </div>
+
+            {/* Right Quick Time Presets + Play/Reset Controls */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {[
+                { label: lang === 'ar' ? '24س (مباشر)' : '24h (Direct)', start: 0, end: 1440 },
+                { label: lang === 'ar' ? 'الصباح (06-12)' : 'Matin (06h–12h)', start: 360, end: 720 },
+                { label: lang === 'ar' ? 'الظهيرة (12-18)' : 'Après-midi (12h–18h)', start: 720, end: 1080 },
+                { label: lang === 'ar' ? 'المساء (18-24)' : 'Soir / Nuit (18h–24h)', start: 1080, end: 1440 },
+                { label: lang === 'ar' ? 'ذروة (08-14)' : 'Pointe (08h–14h)', start: 480, end: 840 },
+              ].map((preset) => {
+                const isActive = timeRangeStart === preset.start && timeRangeEnd === preset.end;
+                return (
+                  <button
+                    key={preset.label}
+                    onClick={() => {
+                      setIsTimePlaying(false);
+                      setTimeRangeStart(preset.start);
+                      setTimeRangeEnd(preset.end);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+
+              {/* Play / Animate Time Window Button */}
+              <button
+                onClick={() => {
+                  if (!isTimePlaying && isFullTimeRange) {
+                    setTimeRangeStart(360);
+                    setTimeRangeEnd(540);
+                  }
+                  setIsTimePlaying(!isTimePlaying);
+                }}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                  isTimePlaying
+                    ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                    : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+                }`}
+                title={lang === 'ar' ? 'تحريك النطاق الزمني تلقائياً' : 'Animer le défilement temporel'}
+              >
+                {isTimePlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                <span>{isTimePlaying ? (lang === 'ar' ? 'إيقاف' : 'Pause') : (lang === 'ar' ? 'تحريك' : 'Animer')}</span>
+              </button>
+
+              {!isFullTimeRange && (
+                <button
+                  onClick={() => {
+                    setIsTimePlaying(false);
+                    setTimeRangeStart(0);
+                    setTimeRangeEnd(1440);
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  title="Réinitialiser sur 24h"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Interactive Dual Range Sliders & Visual Timeline Track */}
+          <div className="space-y-1.5 pt-0.5">
+            <div className="flex items-center gap-3">
+              {/* Start Time Input Control */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-bold uppercase text-slate-400">
+                  {lang === 'ar' ? 'من' : 'Début'}
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1410}
+                  step={30}
+                  value={timeRangeStart}
+                  aria-label="Heure de début"
+                  onChange={(e) => {
+                    setIsTimePlaying(false);
+                    const val = Number(e.target.value);
+                    setTimeRangeStart(Math.min(val, timeRangeEnd - 30));
+                  }}
+                  className="w-28 sm:w-40 accent-emerald-600 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg"
+                />
+                <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400 min-w-[40px]">
+                  {formatMinutesToHHMM(timeRangeStart)}
+                </span>
+              </div>
+
+              {/* Visual Active Interval Bar */}
+              <div className="flex-1 h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full relative overflow-hidden border border-slate-200/80 dark:border-slate-700/80">
+                <div
+                  className="absolute top-0 bottom-0 bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 rounded-full transition-all duration-150"
+                  style={{
+                    left: `${(timeRangeStart / 1440) * 100}%`,
+                    width: `${Math.max(2, ((timeRangeEnd - timeRangeStart) / 1440) * 100)}%`,
+                  }}
+                />
+              </div>
+
+              {/* End Time Input Control */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-bold uppercase text-slate-400">
+                  {lang === 'ar' ? 'إلى' : 'Fin'}
+                </span>
+                <input
+                  type="range"
+                  min={30}
+                  max={1440}
+                  step={30}
+                  value={timeRangeEnd}
+                  aria-label="Heure de fin"
+                  onChange={(e) => {
+                    setIsTimePlaying(false);
+                    const val = Number(e.target.value);
+                    setTimeRangeEnd(Math.max(val, timeRangeStart + 30));
+                  }}
+                  className="w-28 sm:w-40 accent-emerald-600 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg"
+                />
+                <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400 min-w-[40px]">
+                  {formatMinutesToHHMM(timeRangeEnd)}
+                </span>
+              </div>
+            </div>
+
+            {/* 24-Hour Timeline Scale Ticks */}
+            <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 dark:text-slate-500 px-1 select-none">
+              {[0, 240, 480, 720, 960, 1200, 1440].map((tickMin) => {
+                const isInside = tickMin >= timeRangeStart && tickMin <= timeRangeEnd;
+                return (
+                  <button
+                    key={tickMin}
+                    type="button"
+                    onClick={() => {
+                      setIsTimePlaying(false);
+                      const halfWindow = 120;
+                      const newStart = Math.max(0, Math.min(1200, tickMin - halfWindow));
+                      const newEnd = Math.min(1440, newStart + 240);
+                      setTimeRangeStart(newStart);
+                      setTimeRangeEnd(newEnd);
+                    }}
+                    className={`cursor-pointer transition-colors hover:text-emerald-600 ${
+                      isInside ? 'text-emerald-600 dark:text-emerald-400 font-bold' : ''
+                    }`}
+                    title="Cliquer pour centrer une fenêtre de 4h autour de cet horaire"
+                  >
+                    {formatMinutesToHHMM(tickMin)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* 2. KPI Cards Row (6 horizontal cards matching screenshot) */}
       <div className="px-4 lg:px-6 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
         {/* Card 1: FLEET UNITS */}
@@ -605,17 +1140,36 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
           </div>
         </div>
 
-        {/* Card 3: ENGINE IDLE */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex items-center justify-between shadow-2xs">
+        {/* Card 3: ENGINE IDLE (Interactive Toggle for Show/Hide Idle Vehicles) */}
+        <div 
+          onClick={() => setShowIdleVehicles(!showIdleVehicles)}
+          className={`bg-white dark:bg-slate-900 border rounded-2xl p-3.5 flex items-center justify-between shadow-2xs cursor-pointer transition-all hover:scale-[1.02] ${
+            !showIdleVehicles 
+              ? 'border-amber-500/80 ring-2 ring-amber-500/20 bg-amber-50/20 dark:bg-amber-950/20' 
+              : 'border-slate-200 dark:border-slate-800'
+          }`}
+          title={lang === 'ar' ? 'انقر لإظهار أو إخفاء المركبات في وضع الخمول' : 'Cliquer pour afficher/masquer les véhicules au ralenti'}
+        >
           <div>
-            <div className="text-[10px] font-mono font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-              {t.kpiEngineIdle}
+            <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+              <span>{t.kpiEngineIdle}</span>
+              <span className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded-full ${
+                !showIdleVehicles 
+                  ? 'bg-amber-500 text-white' 
+                  : 'bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-400'
+              }`}>
+                {!showIdleVehicles ? (lang === 'ar' ? 'مخفي' : 'Masqué') : (lang === 'ar' ? 'مرئي' : 'Visible')}
+              </span>
             </div>
             <div className="text-2xl font-black text-amber-500 dark:text-amber-400 font-mono mt-0.5">
               {idleCount}
             </div>
           </div>
-          <div className="w-9 h-9 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-100 dark:border-amber-800/80 flex items-center justify-center text-amber-500 dark:text-amber-400">
+          <div className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors ${
+            !showIdleVehicles
+              ? 'bg-amber-500 border-amber-600 text-white shadow-xs'
+              : 'bg-amber-50 dark:bg-amber-950/60 border-amber-100 dark:border-amber-800/80 text-amber-500 dark:text-amber-400'
+          }`}>
             <Clock className="w-4 h-4" />
           </div>
         </div>
@@ -752,31 +1306,37 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
 
                 {/* Right: Map Controls + HUD Toggle + Exit Button */}
                 <div className="flex items-center gap-2 shrink-0">
-                  {/* Map Layer Switcher */}
+                  {/* Map Layer Switcher (Standard | Satellite | Topographic) */}
                   <div className="flex items-center bg-slate-950/80 rounded-xl p-0.5 border border-slate-800 text-[11px] font-bold">
                     <button
                       onClick={() => setMapTileStyle('standard')}
-                      className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                         mapTileStyle === 'standard' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
                       }`}
+                      title="Standard Street Map"
                     >
-                      {t.mapLayerStandard}
+                      <Layers className="w-3 h-3" />
+                      <span>{t.mapLayerStandard}</span>
                     </button>
                     <button
                       onClick={() => setMapTileStyle('satellite')}
-                      className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                         mapTileStyle === 'satellite' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
                       }`}
+                      title="High-Resolution Satellite Imagery"
                     >
-                      {t.mapLayerSatellite}
+                      <Globe className="w-3 h-3" />
+                      <span>{t.mapLayerSatellite}</span>
                     </button>
                     <button
-                      onClick={() => setMapTileStyle('dark')}
-                      className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
-                        mapTileStyle === 'dark' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                      onClick={() => setMapTileStyle('topographic')}
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                        mapTileStyle === 'topographic' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
                       }`}
+                      title="Topographic Terrain & Elevation Relief"
                     >
-                      {t.mapLayerDark}
+                      <Mountain className="w-3 h-3" />
+                      <span>{t.mapLayerTopographic}</span>
                     </button>
                   </div>
 
@@ -802,6 +1362,28 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
                   >
                     <Layers className="w-3.5 h-3.5" />
                     <span className="hidden lg:inline">{t.clusters}</span>
+                  </button>
+
+                  {/* Show/Hide Idle Vehicles Toggle Button in Fullscreen */}
+                  <button
+                    onClick={() => setShowIdleVehicles(!showIdleVehicles)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                      !showIdleVehicles
+                        ? 'bg-amber-500 text-white border-amber-600 font-bold shadow-xs'
+                        : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                    }`}
+                    title={
+                      lang === 'ar'
+                        ? (showIdleVehicles ? 'إخفاء المركبات في وضع الخمول' : 'إظهار المركبات في وضع الخمول')
+                        : (showIdleVehicles ? 'Masquer les véhicules au ralenti' : 'Afficher les véhicules au ralenti')
+                    }
+                  >
+                    <Clock className={`w-3.5 h-3.5 ${!showIdleVehicles ? 'text-white' : 'text-amber-400'}`} />
+                    <span className="hidden lg:inline">
+                      {!showIdleVehicles
+                        ? (lang === 'ar' ? 'الخمول مخفي' : 'Ralenti Masqué')
+                        : (lang === 'ar' ? `الخمول (${idleCount})` : `Ralenti (${idleCount})`)}
+                    </span>
                   </button>
 
                   {/* Toggle Side Telemetry HUD */}
@@ -877,31 +1459,72 @@ export const LiveTrackingHub: React.FC<LiveTrackingHubProps> = ({
                       <span>{t.clusters}</span>
                     </button>
 
-                    {/* Layer Style Switcher (Map | Satellite | Dark) */}
-                    <div className="flex items-center bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-full p-0.5 border border-slate-200 dark:border-slate-800 text-xs font-bold shadow-md">
+                    {/* Toggle Show/Hide Idle Vehicles Button */}
+                    <button
+                      onClick={() => setShowIdleVehicles(!showIdleVehicles)}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full backdrop-blur-md border text-xs font-bold shadow-md transition-all cursor-pointer ${
+                        !showIdleVehicles
+                          ? 'bg-amber-500 text-white border-amber-600 shadow-amber-500/25 ring-2 ring-amber-400/40'
+                          : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                      title={
+                        lang === 'ar'
+                          ? (showIdleVehicles ? 'إخفاء المركبات في وضع الخمول' : 'إظهار المركبات في وضع الخمول')
+                          : (showIdleVehicles ? 'Masquer les véhicules au ralenti' : 'Afficher les véhicules au ralenti')
+                      }
+                    >
+                      <Clock className={`w-3.5 h-3.5 ${!showIdleVehicles ? 'text-white' : 'text-amber-500'}`} />
+                      <span>
+                        {!showIdleVehicles
+                          ? (lang === 'ar' ? 'الخمول مخفي' : 'Ralenti Masqué')
+                          : (lang === 'ar' ? `Ralenti (${idleCount})` : `Ralenti (${idleCount})`)}
+                      </span>
+                    </button>
+
+                    {/* Layer Style Switcher (Standard | Satellite | Topographic) */}
+                    <div
+                      role="group"
+                      aria-label="Map Layer Control"
+                      className="flex items-center bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-full p-0.5 border border-slate-200 dark:border-slate-800 text-xs font-bold shadow-md"
+                    >
                       <button
+                        type="button"
                         onClick={() => setMapTileStyle('standard')}
-                        className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                          mapTileStyle === 'standard' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                          mapTileStyle === 'standard'
+                            ? 'bg-slate-900 dark:bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
+                        title={lang === 'fr' ? 'Vue Standard (Routière)' : 'Standard Map View'}
                       >
-                        {t.mapLayerStandard}
+                        <Layers className="w-3 h-3" />
+                        <span>{t.mapLayerStandard}</span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => setMapTileStyle('satellite')}
-                        className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                          mapTileStyle === 'satellite' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                          mapTileStyle === 'satellite'
+                            ? 'bg-slate-900 dark:bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
+                        title={lang === 'fr' ? 'Vue Imagerie Satellite' : 'Satellite Imagery View'}
                       >
-                        {t.mapLayerSatellite}
+                        <Globe className="w-3 h-3" />
+                        <span>{t.mapLayerSatellite}</span>
                       </button>
                       <button
-                        onClick={() => setMapTileStyle('dark')}
-                        className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                          mapTileStyle === 'dark' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        type="button"
+                        onClick={() => setMapTileStyle('topographic')}
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                          mapTileStyle === 'topographic'
+                            ? 'bg-slate-900 dark:bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
+                        title={lang === 'fr' ? 'Vue Topographique (Relief & Altitude)' : 'Topographic Terrain View'}
                       >
-                        {t.mapLayerDark}
+                        <Mountain className="w-3 h-3" />
+                        <span>{t.mapLayerTopographic}</span>
                       </button>
                     </div>
                   </div>

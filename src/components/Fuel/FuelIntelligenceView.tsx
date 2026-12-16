@@ -61,74 +61,128 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
   const [isAddRefillModalOpen, setIsAddRefillModalOpen] = useState(false);
   const [simulatedTheftNotice, setSimulatedTheftNotice] = useState<string | null>(null);
 
-  // Initial Fueling records
-  const [refillHistory, setRefillHistory] = useState<FuelRecord[]>([
-    {
-      id: 'ref-1',
-      vehicleId: 'veh-1',
-      vehiclePlate: '12345-A-1',
-      driverName: 'Abdelilah Moussaoui',
-      stationName: 'Afriquia - Zenata Autoroute',
-      litersAdded: 180,
-      unitPriceMad: 13.85,
-      totalCostMad: 2493,
-      date: '24/09/2026 07:45',
-      receiptNumber: 'AFR-98412',
-      fuelType: 'Gasoil 10ppm'
-    },
-    {
-      id: 'ref-2',
-      vehicleId: 'veh-2',
-      vehiclePlate: '90123-A-1',
-      driverName: 'Mohamed Lemrabet',
-      stationName: 'TotalEnergies - Échangeur Mohammedia',
-      litersAdded: 210,
-      unitPriceMad: 13.90,
-      totalCostMad: 2919,
-      date: '23/09/2026 18:20',
-      receiptNumber: 'TOT-22019',
-      fuelType: 'Gasoil 10ppm'
-    },
-    {
-      id: 'ref-3',
-      vehicleId: 'veh-3',
-      vehiclePlate: '88776-B-6',
-      driverName: 'Yassine Belkacem',
-      stationName: 'Shell - Zone Industrielle Bouskoura',
-      litersAdded: 150,
-      unitPriceMad: 13.82,
-      totalCostMad: 2073,
-      date: '23/09/2026 11:30',
-      receiptNumber: 'SH-44918',
-      fuelType: 'Gasoil 10ppm'
-    },
-    {
-      id: 'ref-4',
-      vehicleId: 'veh-4',
-      vehiclePlate: '54321-A-1',
-      driverName: 'Mustapha El Amrani',
-      stationName: 'Winxo - Rocade Sud Casablanca',
-      litersAdded: 95,
-      unitPriceMad: 13.78,
-      totalCostMad: 1309.1,
-      date: '22/09/2026 09:10',
-      receiptNumber: 'WNX-77821',
-      fuelType: 'Gasoil 10ppm'
-    },
-  ]);
+  // Initial Fueling records persisted in localStorage
+  const [refillHistory, setRefillHistory] = useState<FuelRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('flottemaestro_fuel_refills_v1');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return [
+      {
+        id: 'ref-1',
+        vehicleId: 'veh-1',
+        vehiclePlate: '12345-A-1',
+        driverName: 'Abdelilah Moussaoui',
+        stationName: 'Afriquia - Zenata Autoroute',
+        litersAdded: 180,
+        unitPriceMad: 13.85,
+        totalCostMad: 2493,
+        date: '24/09/2026 07:45',
+        receiptNumber: 'AFR-98412',
+        fuelType: 'Gasoil 10ppm'
+      },
+      {
+        id: 'ref-2',
+        vehicleId: 'veh-2',
+        vehiclePlate: '90123-A-1',
+        driverName: 'Mohamed Lemrabet',
+        stationName: 'TotalEnergies - Échangeur Mohammedia',
+        litersAdded: 210,
+        unitPriceMad: 13.90,
+        totalCostMad: 2919,
+        date: '23/09/2026 18:20',
+        receiptNumber: 'TOT-22019',
+        fuelType: 'Gasoil 10ppm'
+      },
+      {
+        id: 'ref-3',
+        vehicleId: 'veh-3',
+        vehiclePlate: '88776-B-6',
+        driverName: 'Yassine Belkacem',
+        stationName: 'Shell - Zone Industrielle Bouskoura',
+        litersAdded: 150,
+        unitPriceMad: 13.82,
+        totalCostMad: 2073,
+        date: '23/09/2026 11:30',
+        receiptNumber: 'SH-44918',
+        fuelType: 'Gasoil 10ppm'
+      },
+      {
+        id: 'ref-4',
+        vehicleId: 'veh-4',
+        vehiclePlate: '54321-A-1',
+        driverName: 'Mustapha El Amrani',
+        stationName: 'Winxo - Rocade Sud Casablanca',
+        litersAdded: 95,
+        unitPriceMad: 13.78,
+        totalCostMad: 1309.1,
+        date: '22/09/2026 09:10',
+        receiptNumber: 'WNX-77821',
+        fuelType: 'Gasoil 10ppm'
+      },
+    ];
+  });
 
-  // Siphoning incidents
-  const [incidents, setIncidents] = useState<SiphoningIncident[]>([
-    {
-      id: 'inc-1',
-      vehiclePlate: '88776-B-6',
-      driverName: 'Yassine Belkacem',
-      dropLiters: 48,
-      time: 'Hier à 02:45',
-      location: 'Stationnement non surveillé - Ain Harrouda',
-      status: 'critical'
-    }
-  ]);
+  // Siphoning incidents persisted in localStorage
+  const [incidents, setIncidents] = useState<SiphoningIncident[]>(() => {
+    try {
+      const saved = localStorage.getItem('flottemaestro_fuel_incidents_v1');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return [
+      {
+        id: 'inc-1',
+        vehiclePlate: '88776-B-6',
+        driverName: 'Yassine Belkacem',
+        dropLiters: 48,
+        time: 'Hier à 02:45',
+        location: 'Stationnement non surveillé - Ain Harrouda',
+        status: 'critical'
+      }
+    ];
+  });
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('flottemaestro_fuel_refills_v1', JSON.stringify(refillHistory));
+    } catch {}
+  }, [refillHistory]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('flottemaestro_fuel_incidents_v1', JSON.stringify(incidents));
+    } catch {}
+  }, [incidents]);
+
+  const handleResolveIncident = (id: string) => {
+    setIncidents((prev) =>
+      prev.map((inc) => (inc.id === id ? { ...inc, status: 'investigated' } : inc))
+    );
+  };
+
+  const handleExportFuelCsv = () => {
+    const headers = ['Bon', 'Matricule', 'Chauffeur', 'Station', 'Litres', 'Prix Unitaire (MAD)', 'Total (MAD)', 'Date'];
+    const rows = refillHistory.map((r) => [
+      r.receiptNumber,
+      r.vehiclePlate,
+      r.driverName,
+      r.stationName,
+      r.litersAdded,
+      r.unitPriceMad,
+      r.totalCostMad,
+      r.date,
+    ]);
+    const csvContent =
+      'data:text/csv;charset=utf-8,' +
+      [headers.join(';'), ...rows.map((row) => row.join(';'))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `flottemaestro_carburant_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   // New Refill Form
   const [selectedVehId, setSelectedVehId] = useState(vehicles[0]?.id || '');
@@ -229,20 +283,33 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
         {/* Action Buttons */}
         <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={handleTriggerSimulatedTheft}
-            className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-100 dark:bg-rose-950/50 hover:bg-rose-200 dark:hover:bg-rose-900/60 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold shadow-xs transition-all cursor-pointer"
-            title={lang === 'fr' ? 'Déclencher une simulation de chute anormale de carburant pour la démonstration client' : 'محاكاة سرقة وقود للعميل'}
+            type="button"
+            onClick={handleExportFuelCsv}
+            className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer"
           >
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 animate-pulse" />
-            <span>{lang === 'fr' ? 'Simuler Vol / Siphonnage (Démo)' : lang === 'ar' ? 'محاكاة سحب وقود' : 'Simulate Fuel Theft'}</span>
+            <FileText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>
+              {lang === 'fr'
+                ? 'Exporter Journal CSV'
+                : lang === 'ar'
+                ? 'تصدير السجل CSV'
+                : 'Export Fuel CSV'}
+            </span>
           </button>
 
           <button
+            type="button"
             onClick={() => setIsAddRefillModalOpen(true)}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-md transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>{lang === 'fr' ? 'Enregistrer un Plein' : lang === 'ar' ? '+ تسجيل تعبئة وقود' : '+ Log Refill'}</span>
+            <span>
+              {lang === 'fr'
+                ? 'Enregistrer un Plein'
+                : lang === 'ar'
+                ? '+ تسجيل تعبئة وقود'
+                : '+ Log Refill'}
+            </span>
           </button>
         </div>
       </div>
@@ -341,9 +408,20 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{inc.time}</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30">
-                    {lang === 'fr' ? 'ENQUÊTE REQUISE' : lang === 'ar' ? 'مطلوب التحقق' : 'AUDIT REQUIRED'}
-                  </span>
+                  {inc.status === 'investigated' ? (
+                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>{lang === 'ar' ? 'تم التحقق' : 'Vérifié'}</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleResolveIncident(inc.id)}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors cursor-pointer"
+                    >
+                      {lang === 'fr' ? 'Clôturer / Vérifié' : lang === 'ar' ? 'تأكيد المراجعة' : 'Mark Investigated'}
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
