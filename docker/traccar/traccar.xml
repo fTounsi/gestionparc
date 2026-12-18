@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE properties SYSTEM 'http://java.sun.com/dtd/properties.dtd'>
+<properties>
+    <!-- PostgreSQL Database Configuration for Traccar Core (traccar_db) -->
+    <entry key='database.driver'>org.postgresql.Driver</entry>
+    <entry key='database.url'>jdbc:postgresql://postgres:5432/traccar_db</entry>
+    <entry key='database.user'>flottemaestro</entry>
+    <entry key='database.password'>change_me_pg_password</entry>
+
+    <!-- Forward decoded GPS positions & events in real-time to FlotteMaestro Business API -->
+    <entry key='forward.enable'>true</entry>
+    <entry key='forward.type'>json</entry>
+    <entry key='forward.url'>http://flottemaestro-api:3000/api/ingest/traccar</entry>
+    <entry key='forward.retry.enable'>true</entry>
+    <entry key='forward.retry.count'>10</entry>
+
+    <!-- Supported Moroccan Enterprise GPS Protocols -->
+    <entry key='teltonika.port'>5027</entry>
+    <entry key='gt06.port'>5023</entry>
+    <entry key='queclink.port'>5001</entry>
+    <entry key='ruptela.port'>5013</entry>
+</properties>

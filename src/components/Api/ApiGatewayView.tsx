@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Terminal, Copy, Check, ExternalLink, ShieldCheck, Database, Radio, Server } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Terminal, Copy, Check, Database, Radio } from 'lucide-react';
 import { Language } from '../../i18n/translations';
+import { apiClient, FleetHealthResponse } from '../../services/apiClient';
 
 interface ApiGatewayViewProps {
   lang?: Language;
@@ -8,34 +9,36 @@ interface ApiGatewayViewProps {
 
 export const ApiGatewayView: React.FC<ApiGatewayViewProps> = ({ lang = 'fr' }) => {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [health, setHealth] = useState<FleetHealthResponse | null>(null);
+
+  useEffect(() => {
+    apiClient.getHealth().then(setHealth).catch(() => {});
+  }, []);
 
   const endpoints = [
     {
       method: 'GET',
-      path: '/api/devices',
+      path: '/api/fleet/state',
       desc: lang === 'ar' 
-        ? 'استرجاع قائمة كافة أجهزة التتبع والمركبات المقترنة بالمؤسسة.' 
-        : 'Lister tous les boîtiers GPS et associations véhicules de l\'organisation.',
-      curl: 'curl -X GET "https://api.flottemaestro.ma/api/devices" -H "Authorization: Bearer $FM_TOKEN"',
-    },
-    {
-      method: 'GET',
-      path: '/api/positions?deviceId={id}',
-      desc: lang === 'ar'
-        ? 'الحصول على أحدث إحداثيات GPS وبيانات المجسات اللحظية للمركبة.'
-        : 'Récupérer le dernier vecteur télématique GPS et attributs capteurs en temps réel.',
-      curl: 'curl -X GET "https://api.flottemaestro.ma/api/positions?deviceId=veh-1" -H "Authorization: Bearer $FM_TOKEN"',
+        ? 'استرجاع كافة المركبات والراصدات والسائقين والتنبيهات من الخادم المركزي.' 
+        : 'Récupérer l\'état consolidé de la flotte, chauffeurs et alertes filtré par rôle RBAC.',
+      curl: 'curl -X GET "/api/fleet/state" -H "Authorization: Bearer $FM_TOKEN"',
     },
     {
       method: 'POST',
-      path: '/api/commands/send',
+      path: '/api/ingest/traccar',
       desc: lang === 'ar'
-        ? 'إرسال أمر قطع المحرك عن بعد أو إعادة توصيل التشغيل إلى جهاز التتبع.'
-        : 'Envoyer une commande coupe-circuit à distance (coupure moteur / rétablissement contact).',
-      curl: `curl -X POST "https://api.flottemaestro.ma/api/commands/send" \\
-  -H "Authorization: Bearer $FM_TOKEN" \\
-  -H "Content-Type: application/json" \\
-  -d '{"deviceId": "veh-1", "type": "engineStop", "attributes": {}}'`,
+        ? 'استقبال إشارات GPS المباشرة المحولة من خادم Traccar Core وتقييم السياج الجغرافي.'
+        : 'Point d\'ingestion Webhook JSON depuis Traccar Core (forward.type=json) vers Redis/PostGIS.',
+      curl: 'curl -X POST "/api/ingest/traccar" -H "X-Traccar-Secret: $TRACCAR_INGEST_SECRET" -H "Content-Type: application/json" -d \'{"device":{"uniqueId":"358492081234561"},"position":{"latitude":33.68,"longitude":-7.38,"speed":38}}\'',
+    },
+    {
+      method: 'POST',
+      path: '/api/vehicles/{id}/immobilizer',
+      desc: lang === 'ar'
+        ? 'إرسال أمر قطع المحرك عن بعد عبر واجهة Traccar وتسجيله في سجل التدقيق.'
+        : 'Exécuter une commande coupe-circuit à distance via Traccar (/api/commands/send) avec audit CNDP.',
+      curl: 'curl -X POST "/api/vehicles/veh-1/immobilizer" -H "Authorization: Bearer $FM_TOKEN" -H "Content-Type: application/json" -d \'{"active": true}\'',
     },
   ];
 
@@ -68,6 +71,55 @@ export const ApiGatewayView: React.FC<ApiGatewayViewProps> = ({ lang = 'fr' }) =
           Spécification OpenAPI 3.1
         </span>
       </div>
+
+      {/* Live Backend & Traccar Gateway Diagnostics */}
+      {health && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <Database className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  {lang === 'ar' ? 'محرك التخزين الخلفي' : 'Moteur de Persistance Backend'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {health.storageMode === 'postgres' ? 'PostgreSQL 16 + PostGIS' : 'Serveur Express Persistant (Mode Sandbox)'}
+                </div>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-mono font-bold">
+              ACTIF
+            </span>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <Radio className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  {lang === 'ar' ? 'بوابة Traccar Core' : 'Passerelle Traccar Core'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {!health.traccar.configured
+                    ? 'TRACCAR_URL non configuré (prêt pour Docker Compose)'
+                    : health.traccar.reachable
+                    ? `Connecté (${health.traccar.deviceCount ?? 0} boîtiers)`
+                    : `Hors ligne (${health.traccar.error || 'Vérifier le service'})`}
+                </div>
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold ${
+                health.traccar.reachable
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {health.traccar.reachable ? 'ONLINE' : 'STANDBY'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Protocol Listeners Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

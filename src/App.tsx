@@ -53,20 +53,12 @@ import { OrganizationProfileView } from './components/Governance/OrganizationPro
 import { DriverManagementView } from './components/Drivers/DriverManagementView';
 import { ClientDemoModal } from './components/Demo/ClientDemoModal';
 import { evaluateGeofenceBreach } from './utils/telemetryLogic';
+import { apiClient } from './services/apiClient';
 import { CheckCircle2, BellRing, X } from 'lucide-react';
 
 const STORAGE_KEYS = {
   LANG: 'flottemaestro_lang_v1',
   DARK: 'flottemaestro_dark_v1',
-  AUTH: 'flottemaestro_auth_v1',
-  CURRENT_USER: 'flottemaestro_current_user_v1',
-  USERS: 'flottemaestro_users_v1',
-  VEHICLES: 'flottemaestro_vehicles_v1',
-  TRACKERS: 'flottemaestro_trackers_v1',
-  GEOFENCES: 'flottemaestro_geofences_v1',
-  ALERTS: 'flottemaestro_alerts_v1',
-  DRIVERS: 'flottemaestro_drivers_v1',
-  DRIVER_AWARDS: 'flottemaestro_driver_awards_v1',
 };
 
 function loadFromStorage<T>(key: string, fallback: T): T {
@@ -81,27 +73,17 @@ function loadFromStorage<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => loadFromStorage<Language>(STORAGE_KEYS.LANG, 'fr'));
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => loadFromStorage<boolean>(STORAGE_KEYS.AUTH, true));
-  const [allUsers, setAllUsers] = useState<User[]>(() => loadFromStorage<User[]>(STORAGE_KEYS.USERS, mockUsers));
-  const [currentUser, setCurrentUser] = useState<User>(() => loadFromStorage<User>(STORAGE_KEYS.CURRENT_USER, mockUsers[0]));
-  const [vehicles, setVehicles] = useState<Vehicle[]>(() =>
-    normalizeVehiclesWithDivisions(loadFromStorage<Vehicle[]>(STORAGE_KEYS.VEHICLES, mockVehicles))
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [allUsers, setAllUsers] = useState<User[]>(mockUsers);
+  const [currentUser, setCurrentUser] = useState<User>(mockUsers[0]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>(() => normalizeVehiclesWithDivisions(mockVehicles));
+  const [trackers, setTrackers] = useState<Tracker[]>(mockTrackers);
+  const [geofences, setGeofences] = useState<GeofenceZone[]>(mockGeofences);
+  const [alerts, setAlerts] = useState<AlertNotification[]>(mockAlerts);
+  const [drivers, setDrivers] = useState<Driver[]>(() =>
+    normalizeDriversWithAssignments(mockDrivers, normalizeVehiclesWithDivisions(mockVehicles))
   );
-  const [trackers, setTrackers] = useState<Tracker[]>(() => loadFromStorage<Tracker[]>(STORAGE_KEYS.TRACKERS, mockTrackers));
-  const [geofences, setGeofences] = useState<GeofenceZone[]>(() => loadFromStorage<GeofenceZone[]>(STORAGE_KEYS.GEOFENCES, mockGeofences));
-  const [alerts, setAlerts] = useState<AlertNotification[]>(() => loadFromStorage<AlertNotification[]>(STORAGE_KEYS.ALERTS, mockAlerts));
-  const [drivers, setDrivers] = useState<Driver[]>(() => {
-    const initialVehicles = normalizeVehiclesWithDivisions(
-      loadFromStorage<Vehicle[]>(STORAGE_KEYS.VEHICLES, mockVehicles)
-    );
-    return normalizeDriversWithAssignments(
-      loadFromStorage<Driver[]>(STORAGE_KEYS.DRIVERS, mockDrivers),
-      initialVehicles
-    );
-  });
-  const [driverAwards, setDriverAwards] = useState<DriverAward[]>(() =>
-    loadFromStorage<DriverAward[]>(STORAGE_KEYS.DRIVER_AWARDS, [])
-  );
+  const [driverAwards, setDriverAwards] = useState<DriverAward[]>([]);
   
   // Navigation State
   const [topNavMode, setTopNavMode] = useState<TopNavMode>('portal');
@@ -121,7 +103,7 @@ export default function App() {
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>('default');
   const [showPermissionBanner, setShowPermissionBanner] = useState<boolean>(true);
 
-  // Persist operational state to localStorage
+  // Persist UI-only preferences to localStorage
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEYS.LANG, JSON.stringify(lang)); } catch { /* ignore */ }
   }, [lang]);
@@ -130,62 +112,99 @@ export default function App() {
     try { localStorage.setItem(STORAGE_KEYS.DARK, JSON.stringify(darkMode)); } catch { /* ignore */ }
   }, [darkMode]);
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(isAuthenticated)); } catch { /* ignore */ }
-  }, [isAuthenticated]);
+  // Load initial fleet snapshot from backend & connect real-time WebSocket when authenticated
+  const syncFleetFromServer = async () => {
+    try {
+      const state = await apiClient.getFleetState();
+      setCurrentUser(state.user);
+      setAllUsers(state.users);
+      setVehicles(normalizeVehiclesWithDivisions(state.vehicles));
+      setTrackers(state.trackers);
+      setGeofences(state.geofences);
+      setAlerts(state.alerts);
+      setDrivers(normalizeDriversWithAssignments(state.drivers, state.vehicles));
+      setDriverAwards(state.driverAwards || []);
+    } catch (err) {
+      console.error('Failed to sync fleet state from server:', err);
+    }
+  };
 
+  const vehiclesRef = React.useRef<Vehicle[]>(vehicles);
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(currentUser)); } catch { /* ignore */ }
-  }, [currentUser]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(allUsers)); } catch { /* ignore */ }
-  }, [allUsers]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.VEHICLES, JSON.stringify(vehicles)); } catch { /* ignore */ }
+    vehiclesRef.current = vehicles;
   }, [vehicles]);
 
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.TRACKERS, JSON.stringify(trackers)); } catch { /* ignore */ }
-  }, [trackers]);
+    if (!isAuthenticated) return;
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.GEOFENCES, JSON.stringify(geofences)); } catch { /* ignore */ }
-  }, [geofences]);
+    syncFleetFromServer();
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.ALERTS, JSON.stringify(alerts)); } catch { /* ignore */ }
-  }, [alerts]);
+    const disconnect = apiClient.connectFleetSocket((event) => {
+      if (event.type === 'fleet:snapshot') {
+        const nextVehicles = normalizeVehiclesWithDivisions(event.payload.vehicles);
+        setVehicles(nextVehicles);
+        setAlerts(event.payload.alerts);
+        setDrivers(normalizeDriversWithAssignments(event.payload.drivers, nextVehicles));
+        setDriverAwards(event.payload.driverAwards || []);
+      } else if (event.type === 'vehicle:updated') {
+        setVehicles((prev) => {
+          const exists = prev.some((v) => v.id === event.payload.id);
+          return exists
+            ? prev.map((v) => (v.id === event.payload.id ? event.payload : v))
+            : [event.payload, ...prev];
+        });
+        setSimulationTick((t) => t + 1);
+      } else if (event.type === 'vehicle:deleted') {
+        setVehicles((prev) => prev.filter((v) => v.id !== event.payload.vehicleId));
+      } else if (event.type === 'tracker:synced') {
+        setTrackers(event.payload.trackers);
+        setVehicles(normalizeVehiclesWithDivisions(event.payload.vehicles));
+      } else if (event.type === 'driver:updated') {
+        if (event.payload.vehicles) {
+          const nextVehicles = normalizeVehiclesWithDivisions(event.payload.vehicles);
+          setVehicles(nextVehicles);
+          setDrivers(normalizeDriversWithAssignments(event.payload.drivers, nextVehicles));
+        } else {
+          setDrivers((prevDrivers) =>
+            normalizeDriversWithAssignments(event.payload.drivers || prevDrivers, vehiclesRef.current)
+          );
+        }
+      } else if (event.type === 'geofence:synced') {
+        setGeofences(event.payload.geofences);
+      } else if (event.type === 'alert:created') {
+        setAlerts((prev) => {
+          if (prev.some((a) => a.id === event.payload.id)) return prev;
+          return [event.payload, ...prev];
+        });
+      } else if (event.type === 'alert:updated') {
+        setAlerts((prev) => prev.map((a) => (a.id === event.payload.id ? event.payload : a)));
+      } else if (event.type === 'award:updated') {
+        setDriverAwards(event.payload.driverAwards || []);
+      }
+    });
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.DRIVERS, JSON.stringify(drivers)); } catch { /* ignore */ }
-  }, [drivers]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.DRIVER_AWARDS, JSON.stringify(driverAwards)); } catch { /* ignore */ }
-  }, [driverAwards]);
+    return () => {
+      disconnect();
+    };
+  }, [isAuthenticated, currentUser.id]);
 
   // Reset all persisted data back to default Moroccan enterprise demo dataset
-  const handleResetDemoData = () => {
+  const handleResetDemoData = async () => {
     try {
-      Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
-      localStorage.removeItem('flottemaestro_rules_v1');
-      localStorage.removeItem('flottemaestro_fuel_refills_v1');
-      localStorage.removeItem('flottemaestro_fuel_incidents_v1');
+      await apiClient.resetDemoData();
+      await syncFleetFromServer();
     } catch {
-      // ignore storage errors
+      const normalizedMockVehicles = normalizeVehiclesWithDivisions(mockVehicles);
+      const normalizedMockDrivers = normalizeDriversWithAssignments(mockDrivers, normalizedMockVehicles);
+      setAllUsers(mockUsers);
+      setCurrentUser(mockUsers[0]);
+      setVehicles(normalizedMockVehicles);
+      setTrackers(mockTrackers);
+      setGeofences(mockGeofences);
+      setAlerts(mockAlerts);
+      setDrivers(normalizedMockDrivers);
+      setDriverAwards([]);
     }
-    const normalizedMockVehicles = normalizeVehiclesWithDivisions(mockVehicles);
-    const normalizedMockDrivers = normalizeDriversWithAssignments(mockDrivers, normalizedMockVehicles);
-    setAllUsers(mockUsers);
-    setCurrentUser(mockUsers[0]);
-    setVehicles(normalizedMockVehicles);
-    setTrackers(mockTrackers);
-    setGeofences(mockGeofences);
-    setAlerts(mockAlerts);
-    setDrivers(normalizedMockDrivers);
-    setDriverAwards([]);
     setSelectedVehicleId('veh-1');
     setSystemToast(
       lang === 'ar'
@@ -316,9 +335,14 @@ export default function App() {
 
   // Centralized alert dispatcher
   const pushNewAlert = (newAlert: AlertNotification) => {
-    setAlerts((prev) => [newAlert, ...prev]);
+    setAlerts((prev) => (prev.some((a) => a.id === newAlert.id) ? prev : [newAlert, ...prev]));
     if (newAlert.severity === 'critical') {
       triggerBrowserNotification(newAlert);
+    }
+    if (isAuthenticated) {
+      apiClient.createAlert(newAlert).catch((err) => {
+        console.warn('Alert persist error:', err);
+      });
     }
   };
 
@@ -337,6 +361,9 @@ export default function App() {
     );
     setDrivers(synced.drivers);
     setVehicles(synced.vehicles);
+    apiClient.assignDriverVehicles(driverId, vehicleIds, activeVehicleId).catch((err) => {
+      console.error('Failed to persist driver vehicle assignment:', err);
+    });
   };
 
   const handleAssignDriver = (driverId: string, vehicleId?: string) => {
@@ -346,17 +373,26 @@ export default function App() {
   const handleAddDriver = (newDriver: Driver) => {
     const normalized = normalizeDriversWithAssignments([newDriver], vehicles)[0];
     setDrivers((prev) => [normalized, ...prev]);
+    apiClient.createDriver(normalized).catch((err) => {
+      console.error('Failed to create driver on server:', err);
+    });
   };
 
   const handleUpdateDriver = (updatedDriver: Driver) => {
     const normalized = normalizeDriversWithAssignments([updatedDriver], vehicles)[0];
     setDrivers((prev) => prev.map((d) => (d.id === normalized.id ? normalized : d)));
+    apiClient.updateDriver(normalized).catch((err) => {
+      console.error('Failed to update driver on server:', err);
+    });
   };
 
   const handleAwardDriverOfMonth = (award: DriverAward) => {
     setDriverAwards((prev) => {
       const filtered = prev.filter((item) => item.monthKey !== award.monthKey);
       return [award, ...filtered];
+    });
+    apiClient.saveAward(award).catch((err) => {
+      console.error('Failed to persist award on server:', err);
     });
     setSystemToast(
       lang === 'ar'
@@ -442,24 +478,6 @@ export default function App() {
       prev.map((v) => {
         if (v.id === vehicleId) {
           const willBeCut = !v.immobilizerActive;
-          if (willBeCut) {
-            const cutAlert: AlertNotification = {
-              id: `alt-cut-${Date.now()}`,
-              type: 'power_cut',
-              severity: 'critical',
-              vehicleId: v.id,
-              vehiclePlate: v.plate,
-              title: `COUPURE MOTEUR EXÉCUTÉE : Relais Activé (${v.plate})`,
-              titleAr: `تم تفعيل قاطع المحرك عن بعد: ${v.plate}`,
-              message: `Commande de télé-coupure relais transmise au boîtier télématique. Moteur immobilisé.`,
-              messageAr: `تم إرسال أمر التوقيف الإجباري للمحرك عبر المرحل بنجاح إلى جهاز التتبع.`,
-              timestamp: "À l'instant",
-              latitude: v.latitude,
-              longitude: v.longitude,
-              acknowledged: false,
-            };
-            setTimeout(() => pushNewAlert(cutAlert), 50);
-          }
           return {
             ...v,
             immobilizerActive: willBeCut,
@@ -471,6 +489,18 @@ export default function App() {
         return v;
       })
     );
+    apiClient
+      .toggleImmobilizer(vehicleId)
+      .then((res) => {
+        setVehicles((prev) => prev.map((v) => (v.id === res.vehicle.id ? res.vehicle : v)));
+        if (res.alert) {
+          setAlerts((prev) => (prev.some((a) => a.id === res.alert!.id) ? prev : [res.alert!, ...prev]));
+          if (res.alert.severity === 'critical') triggerBrowserNotification(res.alert);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to execute immobilizer command:', err);
+      });
   };
 
   // Two-way synchronization: Bind Tracker to Vehicle
@@ -500,6 +530,10 @@ export default function App() {
         return t;
       })
     );
+
+    apiClient.bindTracker(trackerId, vehicleId).catch((err) => {
+      console.error('Failed to bind tracker on server:', err);
+    });
   };
 
   // Two-way synchronization: Unbind Tracker from Vehicle
@@ -534,6 +568,10 @@ export default function App() {
         return t;
       })
     );
+
+    apiClient.unbindTracker(targetId, isVehicleId).catch((err) => {
+      console.error('Failed to unbind tracker on server:', err);
+    });
   };
 
   // Vehicles CRUD: Create or Update
@@ -550,7 +588,6 @@ export default function App() {
         prev.map((v) => (v.id === existingId ? ({ ...v, ...vehicleData } as Vehicle) : v))
       );
 
-      // Handle tracker changes if tracker assignment changed
       if (oldTrackerId !== newTrackerId) {
         if (oldTrackerId) {
           setTrackers((prev) =>
@@ -567,6 +604,10 @@ export default function App() {
           );
         }
       }
+
+      apiClient.updateVehicle(existingId, vehicleData).catch((err) => {
+        console.error('Failed to update vehicle on server:', err);
+      });
     } else {
       const newVehId = vehicleData.id || `veh-${Date.now()}`;
       const newDept = vehicleData.department || 'Direction Flotte Poids Lourds';
@@ -609,6 +650,10 @@ export default function App() {
           prev.map((t) => (t.id === vehicleData.trackerId ? { ...t, vehicleId: newVehId } : t))
         );
       }
+
+      apiClient.createVehicle(newV).catch((err) => {
+        console.error('Failed to create vehicle on server:', err);
+      });
     }
     setIsAddVehicleOpen(false);
   };
@@ -644,46 +689,39 @@ export default function App() {
         };
       })
     );
+
+    apiClient.deleteVehicle(vehicleId).catch((err) => {
+      console.error('Failed to delete vehicle on server:', err);
+    });
   };
 
   // Trackers CRUD: Create
   const handleAddTracker = (trackerData: Omit<Tracker, 'id'>) => {
-    const newTrId = `tr-${Date.now()}`;
-    const newTr: Tracker = {
-      ...trackerData,
-      id: newTrId,
-    };
-    setTrackers((prev) => [newTr, ...prev]);
-
-    if (newTr.vehicleId) {
-      setVehicles((prev) =>
-        prev.map((v) => (v.id === newTr.vehicleId ? { ...v, trackerId: newTrId } : v))
-      );
-    }
+    apiClient
+      .createTracker(trackerData)
+      .then((res) => {
+        setTrackers(res.trackers);
+        setVehicles(normalizeVehiclesWithDivisions(res.vehicles));
+      })
+      .catch((err) => {
+        console.error('Failed to create tracker on server:', err);
+      });
   };
 
   // Trackers CRUD: Update
   const handleUpdateTracker = (updatedTracker: Tracker) => {
-    const oldTracker = trackers.find((t) => t.id === updatedTracker.id);
-    const oldVehId = oldTracker?.vehicleId;
-    const newVehId = updatedTracker.vehicleId;
-
     setTrackers((prev) =>
       prev.map((t) => (t.id === updatedTracker.id ? updatedTracker : t))
     );
-
-    if (oldVehId !== newVehId) {
-      if (oldVehId) {
-        setVehicles((prev) =>
-          prev.map((v) => (v.id === oldVehId ? { ...v, trackerId: undefined } : v))
-        );
-      }
-      if (newVehId) {
-        setVehicles((prev) =>
-          prev.map((v) => (v.id === newVehId ? { ...v, trackerId: updatedTracker.id } : v))
-        );
-      }
-    }
+    apiClient
+      .updateTracker(updatedTracker)
+      .then((res) => {
+        setTrackers(res.trackers);
+        setVehicles(normalizeVehiclesWithDivisions(res.vehicles));
+      })
+      .catch((err) => {
+        console.error('Failed to update tracker on server:', err);
+      });
   };
 
   // Trackers CRUD: Delete
@@ -698,6 +736,10 @@ export default function App() {
         prev.map((v) => (v.id === boundVehId ? { ...v, trackerId: undefined } : v))
       );
     }
+
+    apiClient.deleteTracker(trackerId).catch((err) => {
+      console.error('Failed to delete tracker on server:', err);
+    });
   };
 
   const handleOpenReplay = (vehicleId: string) => {
@@ -711,22 +753,23 @@ export default function App() {
   };
 
   const handleSimulatorPacket = (vehicleId: string, speedDelta: number, fuelDelta: number) => {
-    setVehicles((prev) =>
-      prev.map((v) => {
-        if (v.id === vehicleId) {
-          const newSpeed = Math.max(0, Math.min(130, v.speedKmH + speedDelta));
-          const newFuel = Math.max(5, Math.min(100, v.fuelLevelPct + fuelDelta));
-          return {
-            ...v,
-            speedKmH: newSpeed,
-            fuelLevelPct: newFuel,
-            status: newSpeed > 5 ? 'active' : v.ignition ? 'idle' : 'stopped',
-            lastUpdate: 'Just now',
-          };
+    apiClient
+      .injectSimulatorPacket(vehicleId, speedDelta, fuelDelta)
+      .then((res) => {
+        if (res.vehicle) {
+          setVehicles((prev) => prev.map((v) => (v.id === res.vehicle!.id ? res.vehicle! : v)));
         }
-        return v;
+        if (res.generatedAlerts?.length) {
+          setAlerts((prev) => {
+            const seen = new Set(prev.map((a) => a.id));
+            const added = res.generatedAlerts.filter((a) => !seen.has(a.id));
+            return [...added, ...prev];
+          });
+        }
       })
-    );
+      .catch((err) => {
+        console.error('Failed to inject simulator packet:', err);
+      });
   };
 
   const unreadAlerts = alerts.filter((a) => !a.acknowledged);
@@ -854,7 +897,18 @@ export default function App() {
         onSelectLang={(l) => setLang(l)}
         currentUser={currentUser}
         allUsers={allUsers}
-        onSelectUser={(u) => setCurrentUser(u)}
+        onSelectUser={(u) => {
+          if (currentUser.role === 'admin') {
+            apiClient
+              .switchRolePreview(u.id)
+              .then((res) => {
+                setCurrentUser(res.user);
+              })
+              .catch(() => setIsLoginPreviewOpen(true));
+          } else {
+            setIsLoginPreviewOpen(true);
+          }
+        }}
         isSidebarCollapsed={isSidebarCollapsed}
         onToggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
         unreadAlertsCount={unreadAlerts.length}
@@ -867,7 +921,10 @@ export default function App() {
         notificationPermission={notificationPermission}
         onRequestNotificationPermission={requestNotificationPermission}
         onResetData={handleResetDemoData}
-        onLogout={() => setIsAuthenticated(false)}
+        onLogout={() => {
+          apiClient.logout();
+          setIsAuthenticated(false);
+        }}
       />
 
       {/* Browser Notification Prompt Banner */}
@@ -981,6 +1038,9 @@ export default function App() {
                   }}
                   onAcknowledgeAlert={(alertId) => {
                     setAlerts((prev) => prev.map((a) => a.id === alertId ? { ...a, acknowledged: true } : a));
+                    apiClient.acknowledgeAlert(alertId).catch((err) => {
+                      console.error('Failed to acknowledge alert:', err);
+                    });
                   }}
                   onAwardDriverOfMonth={handleAwardDriverOfMonth}
                 />
@@ -1053,6 +1113,9 @@ export default function App() {
                     lang={lang}
                     onAddGeofence={(newZone) => {
                       setGeofences((prev) => [newZone, ...prev]);
+                      apiClient.createGeofence(newZone).catch((err) => {
+                        console.error('Failed to persist geofence:', err);
+                      });
                       // Automatically check if any assigned vehicle is already outside/breaching the selected Moroccan city or region
                       const targetIds = newZone.assignedVehicleIds || [];
                       const assignedVehs = vehicles.filter((v) => targetIds.includes(v.id));
@@ -1101,8 +1164,18 @@ export default function App() {
                         });
                       }
                     }}
-                    onUpdateGeofence={(updatedZone) => setGeofences((prev) => prev.map((z) => z.id === updatedZone.id ? updatedZone : z))}
-                    onDeleteGeofence={(id) => setGeofences((prev) => prev.filter((z) => z.id !== id))}
+                    onUpdateGeofence={(updatedZone) => {
+                      setGeofences((prev) => prev.map((z) => z.id === updatedZone.id ? updatedZone : z));
+                      apiClient.updateGeofence(updatedZone).catch((err) => {
+                        console.error('Failed to update geofence:', err);
+                      });
+                    }}
+                    onDeleteGeofence={(id) => {
+                      setGeofences((prev) => prev.filter((z) => z.id !== id));
+                      apiClient.deleteGeofence(id).catch((err) => {
+                        console.error('Failed to delete geofence:', err);
+                      });
+                    }}
                     onViewOnMap={(zoneId, vehId) => {
                       if (vehId) setSelectedVehicleId(vehId);
                       setActiveSidebarTab('map');
@@ -1158,9 +1231,12 @@ export default function App() {
                     geofences={geofences}
                     currentRole={currentUser.role}
                     lang={lang}
-                    onAcknowledgeAlert={(id) =>
-                      setAlerts((p) => p.map((a) => a.id === id ? { ...a, acknowledged: true } : a))
-                    }
+                    onAcknowledgeAlert={(id) => {
+                      setAlerts((p) => p.map((a) => a.id === id ? { ...a, acknowledged: true } : a));
+                      apiClient.acknowledgeAlert(id).catch((err) => {
+                        console.error('Failed to acknowledge alert:', err);
+                      });
+                    }}
                     onViewVehicleOnMap={(vehId) => {
                       setSelectedVehicleId(vehId);
                       setActiveSidebarTab('map');
@@ -1242,7 +1318,12 @@ export default function App() {
                     users={allUsers}
                     currentRole={currentUser.role}
                     lang={lang}
-                    onAddUser={(u) => setAllUsers((prev) => [...prev, u])}
+                    onAddUser={(u) => {
+                      setAllUsers((prev) => [...prev, u]);
+                      apiClient.createUser(u).catch((err) => {
+                        console.error('Failed to create user on server:', err);
+                      });
+                    }}
                   />
                 </div>
               ) : (

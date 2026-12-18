@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Users, 
   Shield, 
@@ -23,16 +23,21 @@ interface UsersPermissionsViewProps {
   users: User[];
   currentRole: UserRole;
   lang: Language;
-  onAddUser?: (user: User) => void;
+  onAddUser?: (user: User & { password?: string }) => void;
 }
 
 export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
   users,
   currentRole,
   lang,
+  onAddUser,
 }) => {
   const [userList, setUserList] = useState<User[]>(users);
   const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false);
+
+  useEffect(() => {
+    setUserList(users);
+  }, [users]);
 
   // New user form state
   const [newUserName, setNewUserName] = useState('');
@@ -40,23 +45,27 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
   const [newUserRole, setNewUserRole] = useState<UserRole>('manager');
   const [newUserDept, setNewUserDept] = useState('Opérations & Logistique Flotte');
   const [newUserPhone, setNewUserPhone] = useState('+212 6 61 ');
+  const [newUserPassword, setNewUserPassword] = useState('');
 
   const handleAddUserSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const newUser: User = {
+    const newUser: User & { password?: string } = {
       id: `user-${Date.now()}`,
       name: newUserName,
       email: newUserEmail,
       role: newUserRole,
       department: newUserDept,
       assignedVehicleIds: [],
-      phone: newUserPhone
+      phone: newUserPhone,
+      ...(newUserPassword.trim().length >= 6 ? { password: newUserPassword.trim() } : {}),
     };
 
     setUserList(prev => [...prev, newUser]);
+    onAddUser?.(newUser);
     setIsAddUserModalOpen(false);
     setNewUserName('');
     setNewUserEmail('');
+    setNewUserPassword('');
   };
 
   const rbacMatrix = [
@@ -328,6 +337,20 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                  Mot de passe initial (6 car. min.)
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={newUserPassword}
+                  onChange={(e) => setNewUserPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono"
+                />
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
