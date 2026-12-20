@@ -26,6 +26,7 @@ FlotteMaestro assure la supervision centralisée des parcs automobiles, la gouve
 
 - **Télémétrie GPS en Direct et Cartographie Interactive** : Suivi temps réel avec regroupement de marqueurs (Leaflet MarkerCluster), orientation directionnelle, lecture historique des trajets (Trip Replay) et diffusion différentielle par WebSocket.
 - **Passerelle Protocole Traccar Core** : Architecture hybride combinant le moteur Traccar Core pour le décodage natif des protocoles matériels (Teltonika, GT06, Queclink, Ruptela) avec une API métier Express dédiée et un moteur d'alertes.
+- **Ingestion Asynchrone BullMQ et Worker Dédié** : Réception non bloquante des paquets GPS (`202 Accepted`), traitement en arrière-plan par `flottemaestro-worker`, reprises automatiques exponentielles pour les commandes Traccar et planification CNDP distribuée.
 - **Gouvernance Flotte et Matériel GPS** : Cycle de vie complet (CRUD) des véhicules et balises GPS avec synchronisation bidirectionnelle des liaisons IMEI et envoi de commandes d'immobilisation à distance (`engineStop` / `engineResume`).
 - **Gestion Multi-Véhicules des Chauffeurs et Performance** : Affectation 1-à-N entre chauffeurs et véhicules avec sélection du véhicule actif, suivi du temps de conduite réglementaire, score d'éco-conduite et classement mensuel (« Chauffeur du mois »).
 - **Géofencing Administratif Marocain** : Catalogue intégré des 12 régions administratives et de 20 grandes villes du Maroc au format GeoJSON RFC 7946 (polygones et multipolygones), gérant les règles de confinement, d'exclusion et de limitation de vitesse.
@@ -38,7 +39,7 @@ FlotteMaestro assure la supervision centralisée des parcs automobiles, la gouve
 
 ## Architecture du Système
 
-FlotteMaestro repose sur une architecture hybride séparant l'acquisition brute des trames GPS de la logique métier et de la diffusion temps réel :
+En production, le frontend statique (servi par **Caddy 2**), l'**API métier**, le **worker asynchrone BullMQ** et le **moteur Traccar Core** fonctionnent dans des conteneurs séparés :
 
 ```
 +-----------------------+         TCP/UDP (5001, 5013, 5023, 5027)
@@ -50,39 +51,45 @@ FlotteMaestro repose sur une architecture hybride séparant l'acquisition brute 
                                                    |    (traccar/traccar:latest)    |
                                                    +-------------------------------+
                                                       |                       |
-                                JDBC (traccar_db)     |                       | Transfert Webhook JSON
-                                                      v                       v (POST /api/ingest/traccar)
+                                JDBC (traccar_db)     |                       | Webhook JSON (POST /api/ingest/traccar)
+                                                      v                       v
 +-----------------------+                  +---------------------+   +----------------------------------+
-|    PostgreSQL 16      | <--------------- |    Cache Redis 7    |   |   API Métier FlotteMaestro       |
-|     + PostGIS 3.4     |   Requêtes       | (Tampon Flux GPS)   |   |   (Express + ws + React SPA)     |
-|  (flottemaestro_db)   |   paramétrées    +---------------------+   +----------------------------------+
-+-----------------------+                                                     ^
-                                                                              | HTTP / WebSocket (/ws)
-                                                                     +----------------------------------+
-                                                                     |      Proxy Inverse Nginx         |
-                                                                     |          (Port 80/443)           |
-                                                                     +----------------------------------+
-                                                                              ^
-                                                                              | HTTPS / WSS
-                                                                     +----------------------------------+
-                                                                     |   Clients Web et Portail Mobile  |
-                                                                     +----------------------------------+
+|    PostgreSQL 16      |                  |   API Métier Node   |   |  Caddy 2 (Edge + SPA Statique)   |
+|     + PostGIS 3.4     | <--------------- | (Express + ws, JS   |<- |  Auto-TLS, HTTP/3, /srv/dist     |
+|  (flottemaestro_db)   |                  |  compilé sans tsx)  |   +----------------------------------+
++-----------------------+                  +---------------------+            ^
+            ^                                    |         ^                  | HTTPS / WSS
+            |                                    |         | Pub/Sub          |
+            |                          Enqueue   v         |         +----------------------------------+
+            |                              +---------------------+   |   Clients Web et Portail Mobile  |
+            |                              | Redis 7 + BullMQ    |   +----------------------------------+
+            |                              | (Queues + Pub/Sub)  |
+            |                              +---------------------+
+            |                                    |
+            |                                    v
+            |                              +---------------------+
+            +----------------------------- | Worker Asynchrone   |
+                                           | (flottemaestro-     |
+                                           |  worker)            |
+                                           +---------------------+
 ```
 
-### Modes de Persistance
+### Modes de Persistance et de Traitement
 
-1. **Mode PostgreSQL + PostGIS (Production)** : Activé automatiquement lorsque `DATABASE_URL` est défini. Stocke les points de télémétrie géospatiale, les zones géofences indexées GIST, les affectations transactionnelles, les journaux d'audit et les liens ETA selon le schéma relationnel défini dans `src/db/schema.sql`.
-2. **Mode Fichier Autonome (Développement Local / Prévisualisation)** : Lorsque `DATABASE_URL` est vide, le serveur initialise automatiquement une base JSON atomique dans `.data/flottemaestro-db.json` pré-chargée avec le jeu de données d'entreprise, permettant une exécution immédiate sans dépendance externe.
+1. **Mode Production (PostgreSQL + PostGIS + Redis / BullMQ)** : Obligatoire en production (`NODE_ENV=production`). Le serveur exige `DATABASE_URL` et échoue explicitement au démarrage si PostgreSQL est indisponible. Aucun fichier JSON local ni `localStorage` métier n'est utilisé : les véhicules, chauffeurs, affectations, règles d'alertes, pleins et incidents carburant, géofences, points GPS, récompenses, liens ETA et journaux d'audit sont stockés dans PostgreSQL.
+2. **Jeu de Données de Test Initial (`server/seed.ts`)** : Au premier démarrage sur une base PostgreSQL vide, l'API applique `src/db/schema.sql` puis charge automatiquement un jeu complet de données de test marocaines. Vous pouvez également exécuter ou réinitialiser ce jeu manuellement via `npm run db:seed` ou `npm run db:seed:force` (`node dist-server/seed.mjs` en Docker).
+3. **Mode Mémoire Temporaire (Prévisualisation Hors Docker)** : Uniquement hors production lorsque `DATABASE_URL` n'est pas renseigné, le serveur utilise une copie éphémère en mémoire vive (sans écriture sur disque) et un traitement direct des événements afin de permettre la prévisualisation de l'interface. Seules les préférences d'affichage (`lang` et thème sombre) restent dans le navigateur.
 
 ---
 
 ## Pile Technologique
 
 - **Frontend** : React 19, TypeScript, Vite 8, Tailwind CSS v4, Leaflet et MarkerCluster, Recharts, Lucide Icons, jsPDF et jspdf-autotable.
-- **Backend** : Node.js 22, Express 4, serveur WebSocket `ws`, pilote PostgreSQL `pg`, exécution `tsx`.
-- **Moteur d'Ingestion GPS** : Traccar Core (`traccar/traccar:latest`) transmettant les paquets normalisés au format JSON sur le réseau interne Docker.
-- **Base de Données et Cache** : PostgreSQL 16 avec extension PostGIS 3.4, Redis 7 (persistance AOF activée).
-- **Infrastructure et Reverse Proxy** : Docker Compose, Dockerfile multi-étapes, Nginx 1.27 configuré pour les mises à niveau WebSocket.
+- **Serveur Web Edge** : Caddy 2 (`caddy:2-alpine`) avec compression Zstd/Gzip, HTTP/3, gestion WebSocket native et certificats TLS automatiques.
+- **Backend API & Worker** : Node.js 22 compilé via `esbuild` (`dist-server/server.mjs` et `dist-server/worker.mjs`), Express 4, WebSocket `ws`, pilote PostgreSQL `pg`, exécution non-root (`USER node`).
+- **Files de Tâches et Pub/Sub** : Redis 7 (persistance AOF), BullMQ et `ioredis`.
+- **Moteur d'Ingestion GPS** : Traccar Core (`traccar/traccar:latest`).
+- **Base de Données** : PostgreSQL 16 avec extension PostGIS 3.4.
 
 ---
 
@@ -91,18 +98,22 @@ FlotteMaestro repose sur une architecture hybride séparant l'acquisition brute 
 ```text
 .
 ├── docker/
-│   ├── nginx/
-│   │   └── default.conf            # Configuration proxy inverse Nginx (HTTP, API REST et /ws)
+│   ├── caddy/
+│   │   └── Caddyfile               # Serveur statique SPA, proxy inverse /api/* et /ws, auto-TLS
 │   ├── postgres/
 │   │   └── init-databases.sql      # Création de traccar_db et activation PostGIS sur flottemaestro_db
 │   └── traccar/
 │       └── traccar.xml             # Configuration JDBC Traccar, forwarder JSON et ports protocoles
 ├── server/
-│   ├── auth.ts                     # Hachage scrypt, jetons HMAC-SHA256 et gardes RBAC
-│   ├── db.ts                       # Couche de persistance duale PostgreSQL / fichier JSON atomique
-│   ├── realtime.ts                 # Hub WebSocket filtré par rôle et diffuseur d'événements
+│   ├── auth.ts                     # Hachage scrypt, jetons HMAC-SHA256, validation prod JWT_SECRET et RBAC
+│   ├── db.ts                       # Couche PostgreSQL 16 + PostGIS (fail-fast en prod, mémoire éphémère en dev sans DB)
+│   ├── queues.ts                   # Gestionnaire BullMQ (telemetry-ingest, traccar-commands, maintenance-jobs)
+│   ├── realtime.ts                 # Hub WebSocket avec tickets à usage unique et diffusion Redis Pub/Sub
+│   ├── redis.ts                    # Fabrique de connexions ioredis et constantes Pub/Sub
+│   ├── seed.ts                     # Script CLI idempotent d'injection de données de test PostgreSQL (--force)
 │   ├── telemetryEngine.ts          # Normalisation des trames, règles vol carburant, survitesse et géofence
-│   └── traccarClient.ts            # Client REST Traccar (santé, synchronisation équipements, commandes)
+│   ├── traccarClient.ts            # Client REST Traccar (santé, synchronisation équipements, commandes)
+│   └── worker.ts                   # Processus worker BullMQ dédié (ingestion, retries Traccar, purge CNDP)
 ├── src/
 │   ├── components/                 # Modules fonctionnels (Tableau de bord, Carte, Chauffeurs, Géofences, Carburant, ETA, Rapports)
 │   ├── data/                       # Données initiales et limites GeoJSON des villes et régions du Maroc
@@ -110,17 +121,17 @@ FlotteMaestro repose sur une architecture hybride séparant l'acquisition brute 
 │   │   └── schema.sql              # Schéma DDL complet PostgreSQL + PostGIS
 │   ├── i18n/                       # Dictionnaires de traduction Français, Arabe (RTL) et Anglais
 │   ├── services/
-│   │   └── apiClient.ts            # Client typé REST et WebSocket (jeton Bearer conservé en mémoire vive)
+│   │   └── apiClient.ts            # Client typé REST et WebSocket (jeton Bearer en mémoire, tickets WS)
 │   ├── tests/
 │   │   └── fleet-telemetry.test.ts # Suite de tests automatisés unitaires et d'intégration
 │   ├── types/
 │   │   └── fleet.ts                # Interfaces TypeScript du domaine métier
 │   ├── utils/                      # Calculs géospatiaux, évaluation géofence et helpers organisationnels
 │   └── App.tsx                     # Contrôleur principal de l'application web
-├── server.ts                       # Point d'entrée unifié Express HTTP + WebSocket + Vite/Statique
-├── docker-compose.yml              # Orchestration complète des conteneurs
-├── Dockerfile                      # Image de production Node.js
-├── package.json                    # Dépendances et scripts d'exploitation
+├── server.ts                       # Point d'entrée API Express + WebSocket (+ Vite en dev uniquement)
+├── docker-compose.yml              # Orchestration complète des conteneurs (Caddy, API, Worker, Traccar, Postgres, Redis)
+├── Dockerfile                      # Build multi-étapes séparant la cible `web` (Caddy) et la cible `api` (Node.js)
+├── package.json                    # Dépendances et scripts (build, build:server, start:prod, start:worker)
 └── .env.example                    # Modèle de configuration des variables d'environnement
 ```
 
@@ -144,30 +155,38 @@ FlotteMaestro repose sur une architecture hybride séparant l'acquisition brute 
    ```bash
    cp .env.example .env
    ```
-   En développement autonome, les variables `DATABASE_URL` et `TRACCAR_URL` peuvent rester vides afin d'utiliser le mode de persistance local par fichier.
+   Renseigner `DATABASE_URL` pour connecter votre instance PostgreSQL 16 + PostGIS. En l'absence de `DATABASE_URL`, l'environnement de développement fonctionne uniquement en mémoire vive (données réinitialisées au redémarrage, sans fichier local).
 
-3. Démarrer le serveur unifié (API Express, WebSockets et middleware Vite sur le port `3000`) :
+3. Initialiser les tables et injecter le jeu de données de test dans PostgreSQL :
+   ```bash
+   npm run db:seed
+   # Ou pour vider et réinjecter intégralement les données de test :
+   npm run db:seed:force
+   ```
+
+4. Démarrer le serveur de développement unifié (API Express, WebSockets et middleware Vite sur le port `3000`) :
    ```bash
    npm run dev
    ```
 
-4. Ouvrir `http://localhost:3000` dans votre navigateur. Lors de la première connexion, l'écran de configuration initiale permet de définir le mot de passe du compte Administrateur.
+5. Ouvrir `http://localhost:3000` dans votre navigateur. Lors de la première connexion, l'écran de configuration initiale permet de définir le mot de passe du compte Administrateur (les comptes de test ne contiennent aucun mot de passe en clair).
 
 ---
 
 ## Déploiement en Production (Docker Compose)
 
-Le dépôt fournit une pile Docker Compose complète prête pour un déploiement sur serveur VPS ou en Data Center local.
+La pile Docker Compose sépare le frontend statique, l'API métier compilée et le worker asynchrone pour permettre des mises à jour sans coupure de service.
 
 ### Services Déployés
 
-| Service | Image / Build | Port Interne | Ports Exposés | Rôle |
+| Service | Cible / Image | Port Interne | Ports Exposés | Rôle |
 | :--- | :--- | :--- | :--- | :--- |
-| `nginx` | `nginx:1.27-alpine` | `80` | `80/tcp` | Proxy inverse public pour l'interface Web, `/api/*` et `/ws` |
-| `flottemaestro-api` | `Dockerfile` local | `3000` | Interne | API métier, authentification RBAC, WebSockets et frontend compilé |
+| `caddy` | `Dockerfile` (`target: web`) | `80`, `443` | `80/tcp`, `443/tcp`, `443/udp` | Serveur SPA statique (`/srv/dist`), proxy `/api/*` et `/ws`, TLS automatique |
+| `flottemaestro-api` | `Dockerfile` (`target: api`) | `3000` | Interne | API métier compilée (`node dist-server/server.mjs`), RBAC, WebSockets |
+| `flottemaestro-worker` | `Dockerfile` (`target: api`) | — | Interne | Worker BullMQ (`node dist-server/worker.mjs`) : ingestion, retries Traccar, CNDP |
 | `traccar` | `traccar/traccar:latest` | `8082` | `5001`, `5013`, `5023`, `5027` | Réception des balises GPS, décodage protocoles et transfert webhook |
 | `postgres` | `postgis/postgis:16-3.4-alpine` | `5432` | Interne | Stockage relationnel et spatial (`flottemaestro_db`, `traccar_db`) |
-| `redis` | `redis:7-alpine` | `6379` | Interne | Mise en cache et tampon de flux télémétrique |
+| `redis` | `redis:7-alpine` | `6379` | Interne | Files BullMQ et bus Pub/Sub WebSocket multi-instances |
 
 ### Procédure de Déploiement
 
@@ -175,7 +194,7 @@ Le dépôt fournit une pile Docker Compose complète prête pour un déploiement
    ```bash
    cp .env.example .env
    ```
-   Renseigner des secrets robustes pour `POSTGRES_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSCODE`, `TRACCAR_USER`, `TRACCAR_PASSWORD` (ou `TRACCAR_API_TOKEN`), `TRACCAR_INGEST_SECRET` et `CORS_ALLOWED_ORIGINS`.
+   Renseigner des secrets robustes pour `POSTGRES_PASSWORD`, `JWT_SECRET` (obligatoire en production, 16+ caractères), `TRACCAR_INGEST_SECRET` (obligatoire), `ADMIN_PASSCODE`, `TRACCAR_USER`, `TRACCAR_PASSWORD` (ou `TRACCAR_API_TOKEN`), `CORS_ALLOWED_ORIGINS` et `SITE_ADDRESS` (ex. `flotte.entreprise.ma` pour TLS automatique Let's Encrypt, ou `:80` en HTTP local).
 
 2. Mettre à jour les identifiants PostgreSQL dans `docker/traccar/traccar.xml` pour qu'ils correspondent exactement à `POSTGRES_USER` et `POSTGRES_PASSWORD`.
 
@@ -184,14 +203,21 @@ Le dépôt fournit une pile Docker Compose complète prête pour un déploiement
    docker compose up -d --build
    ```
 
-4. Vérifier l'état des conteneurs et la disponibilité de l'API :
+4. Injecter (ou réinitialiser) les données de test dans PostgreSQL si besoin :
+   ```bash
+   docker compose exec flottemaestro-api node dist-server/seed.mjs
+   # Ou pour réinitialiser complètement le jeu de test :
+   docker compose exec flottemaestro-api node dist-server/seed.mjs --force
+   ```
+
+   Le jeu de test couvre les départements, divisions, utilisateurs (sans mots de passe codés en dur), balises GPS, véhicules, chauffeurs, affectations multi-véhicules, distinction mensuelle, zones géofences, alertes, règles d'alerte (`alert_rules`), pleins carburant (`fuel_refills`), incidents de siphonnage (`fuel_incidents`), points historiques de télémétrie (`telemetry_points`), liens ETA et journal d'audit.
+
+5. Vérifier l'état des conteneurs et la santé des sous-systèmes :
    ```bash
    docker compose ps
    curl -s http://localhost/api/health
    ```
-   La réponse doit indiquer `"ok": true` et `"storageMode": "postgres"`.
-
-5. Mettre en place le chiffrement TLS (Let's Encrypt / Certbot ou répartiteur de charge d'entreprise) sur le port `443` avant d'orienter les boîtiers GPS physiques vers les ports `5001` (Queclink), `5013` (Ruptela), `5023` (GT06) ou `5027` (Teltonika).
+   La réponse doit indiquer `"ok": true`, `"storageMode": "postgres"`, `"queue.mode": "bullmq"` et `"queue.redisConnected": true`.
 
 ---
 
@@ -199,15 +225,19 @@ Le dépôt fournit une pile Docker Compose complète prête pour un déploiement
 
 | Variable | Requis | Description |
 | :--- | :--- | :--- |
-| `APP_URL` | Oui | URL publique racine de la plateforme (ex. `https://flotte.entreprise.ma`). |
-| `DATABASE_URL` | Production | Chaîne de connexion PostgreSQL (`postgres://user:pass@host:5432/flottemaestro_db`). Laisser vide en mode fichier local. |
-| `TRACCAR_URL` | Production | URL de base du serveur Traccar (ex. `http://traccar:8082` dans Docker). |
-| `TRACCAR_USER` / `TRACCAR_PASSWORD` | Optionnel | Identifiants HTTP Basic pour l'API REST Traccar (synchronisation et coupure moteur). |
-| `TRACCAR_API_TOKEN` | Optionnel | Jeton Bearer alternatif pour l'authentification auprès de l'API REST Traccar. |
-| `TRACCAR_INGEST_SECRET` | Recommandé | Secret partagé vérifié via l'en-tête `X-Traccar-Secret` sur `/api/ingest/traccar`. |
-| `REDIS_URL` | Production | URI de connexion Redis (`redis://redis:6379`). |
-| `ADMIN_PASSCODE` | Recommandé | Mot de passe administrateur initial pré-configuré. S'il est omis, l'écran de premier démarrage permet de le définir. |
-| `JWT_SECRET` | Production | Clé secrète utilisée pour signer les jetons de session HMAC-SHA256. |
+| `APP_URL` | Oui | URL publique racine de la plateforme. |
+| `SITE_ADDRESS` | Docker | Domaine public pour HTTPS automatique Caddy (ex. `flotte.entreprise.ma`) ou `:80` en HTTP local. |
+| `SERVE_STATIC` | Docker | Fixé à `false` dans Docker Compose lorsque Caddy sert le frontend compilé. |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` | Production | Identifiants de l'instance PostgreSQL 16 + PostGIS. |
+| `DATABASE_URL` | Production | Chaîne de connexion PostgreSQL (`postgres://user:pass@host:5432/flottemaestro_db`). |
+| `REDIS_URL` | Production | URI de connexion Redis (`redis://redis:6379`) activant BullMQ et Pub/Sub. |
+| `WORKER_TELEMETRY_CONCURRENCY` | Optionnel | Nombre de paquets GPS traités en parallèle par le worker (défaut : `10`). |
+| `TRACCAR_URL` | Production | URL interne du serveur Traccar (ex. `http://traccar:8082`). |
+| `TRACCAR_USER` / `TRACCAR_PASSWORD` | Optionnel | Identifiants HTTP Basic pour l'API REST Traccar. |
+| `TRACCAR_API_TOKEN` | Optionnel | Jeton Bearer alternatif pour l'API REST Traccar. |
+| `TRACCAR_INGEST_SECRET` | Production | Secret partagé vérifié via `X-Traccar-Secret` sur `/api/ingest/traccar`. |
+| `ADMIN_PASSCODE` | Recommandé | Mot de passe administrateur initial pré-configuré (sinon défini au premier démarrage via l'UI). |
+| `JWT_SECRET` | Production | Clé secrète obligatoire en production pour signer les jetons HMAC-SHA256. |
 | `CORS_ALLOWED_ORIGINS` | Production | Liste d'origines autorisées séparées par des virgules. |
 
 ---
@@ -216,38 +246,41 @@ Le dépôt fournit une pile Docker Compose complète prête pour un déploiement
 
 ### Authentification et Diagnostic Système
 
-- `GET /api/health` — Retourne l'état du serveur, le mode de stockage (`postgres` ou `file`) et la connectivité avec Traccar.
-- `GET /api/auth/status` — Indique l'état d'initialisation et les profils disponibles pour la sélection de connexion (sans données sensibles).
-- `POST /api/auth/bootstrap` — Définition unique du mot de passe administrateur initial lorsque l'instance n'est pas encore initialisée.
+- `GET /api/health` — Retourne l'état du serveur, le mode de stockage (`postgres`/`file`), l'état Traccar, les métriques BullMQ/Redis et le statut Pub/Sub.
+- `GET /api/auth/status` — Indique l'état d'initialisation et les profils disponibles (sans données sensibles).
+- `POST /api/auth/bootstrap` — Définition unique du mot de passe administrateur initial.
 - `POST /api/auth/login` — Authentifie l'utilisateur et délivre un jeton Bearer signé.
 - `GET /api/auth/me` — Retourne le profil de l'utilisateur authentifié.
+- `POST /api/auth/ws-ticket` — Délivre un ticket WebSocket à usage unique valable 30 secondes afin de ne pas exposer le jeton JWT dans l'URL.
 
 ### Opérations Flotte (Authentifiées et Filtrées par Périmètre)
 
-- `GET /api/fleet/state` — Charge l'état complet autorisé (véhicules, balises, géofences, alertes, chauffeurs, récompenses et liens ETA).
+- `GET /api/fleet/state` — Charge l'état complet autorisé (incluant `alertRules`, `fuelRefills` et `fuelIncidents`).
 - `POST /api/vehicles`, `PUT /api/vehicles/:id`, `DELETE /api/vehicles/:id` — Gestion CRUD des véhicules.
-- `POST /api/vehicles/:id/immobilizer` — Transmet une commande de coupure ou de rétablissement moteur à Traccar et journalise l'événement critique.
-- `POST /api/trackers`, `PUT /api/trackers/:id`, `DELETE /api/trackers/:id` — Gestion du parc de balises GPS et enregistrement auprès de Traccar.
+- `POST /api/vehicles/:id/immobilizer` — Met en file une commande fiable de coupure/rétablissement moteur vers Traccar (avec reprise automatique BullMQ).
+- `POST /api/trackers`, `PUT /api/trackers/:id`, `DELETE /api/trackers/:id` — Gestion du parc de balises GPS et synchronisation Traccar.
 - `POST /api/trackers/:id/bind`, `POST /api/trackers/unbind` — Synchronisation bidirectionnelle véhicule-balise.
-- `GET /api/drivers`, `POST /api/drivers`, `PUT /api/drivers/:id`, `PUT /api/drivers/:id/vehicles` — Gestion des chauffeurs et des affectations multi-véhicules.
+- `GET /api/drivers`, `POST /api/drivers`, `PUT /api/drivers/:id`, `PUT /api/drivers/:id/vehicles` — Gestion des chauffeurs et affectations multi-véhicules.
 - `POST /api/geofences`, `PUT /api/geofences/:id`, `DELETE /api/geofences/:id` — Gestion des périmètres géographiques.
-- `POST /api/alerts`, `POST /api/alerts/:id/acknowledge` — Création et acquittement opérateur des alertes.
+- `POST /api/alerts`, `POST /api/alerts/:id/acknowledge` — Création et acquittement des alertes.
+- `PUT /api/alert-rules` — Mise à jour en base des seuils globaux d'alerte (Administrateur uniquement, journalisée).
+- `POST /api/fuel/refills`, `POST /api/fuel/incidents`, `POST /api/fuel/incidents/:id/resolve` — Enregistrement et suivi des pleins carburant et incidents de siphonnage en base PostgreSQL.
 - `POST /api/awards` — Enregistrement des distinctions mensuelles « Chauffeur du mois ».
-- `POST /api/users` — Création de comptes collaborateurs réservée au rôle Administrateur.
+- `POST /api/users` — Création de comptes collaborateurs (Administrateur uniquement).
 - `GET /api/reports/summary` — Synthèse filtrée par département, division et chauffeur.
-- `GET /api/audit-logs` — Consultation du journal d'audit réservée à l'Administrateur.
-- `POST /api/cndp/purge` — Déclenchement manuel de la purge de rétention CNDP à 6 mois.
+- `GET /api/audit-logs` — Consultation du journal d'audit (Administrateur uniquement).
+- `POST /api/cndp/purge` — Déclenchement manuel de la purge CNDP à 6 mois.
 
 ### Ingestion Télémétrique et Liens ETA Publics
 
-- `POST /api/ingest/traccar` — Point d'entrée des paquets GPS transmis par Traccar Core (protégé par `X-Traccar-Secret` ou jeton Bearer opérateur).
-- `POST /api/simulator/packet` — Injection de variations synthétiques de vitesse et de carburant pour les scénarios de test.
-- `POST /api/eta` — Création d'un lien de suivi temporaire pour destinataire.
-- `GET /api/eta/public/:token`, `POST /api/eta/public/:token/verify` — Consultation publique de livraison avec vérification optionnelle par code PIN.
+- `POST /api/ingest/traccar` — Reçoit les trames GPS de Traccar Core et répond immédiatement `202 Accepted` lors de l'enfilement BullMQ.
+- `POST /api/simulator/packet` — Injection de variations synthétiques pour les tests.
+- `POST /api/eta` — Création d'un lien de suivi temporaire.
+- `GET /api/eta/public/:token`, `POST /api/eta/public/:token/verify` — Consultation publique de livraison avec vérification PIN optionnelle.
 
 ### Flux Temps Réel WebSocket
 
-Connexion sur `/ws?token=<JETON_BEARER>`. Les événements diffusés par `RealtimeHub` respectent le périmètre de l'utilisateur connecté (`admin` reçoit toute la flotte ; `manager` et `viewer` ne reçoivent que les véhicules autorisés) :
+Connexion via `/ws?ticket=<TICKET_USAGE_UNIQUE>` (obtenu par `POST /api/auth/ws-ticket`). Les événements diffusés via Redis Pub/Sub respectent le périmètre de chaque utilisateur :
 
 - `fleet:snapshot`
 - `vehicle:updated` / `vehicle:deleted`
@@ -261,28 +294,31 @@ Connexion sur `/ws?token=<JETON_BEARER>`. Les événements diffusés par `Realti
 
 ## Sécurité et Conformité
 
-- **Protection des Identifiants** : Les mots de passe utilisateurs et codes PIN ETA sont hachés avec `crypto.scrypt` et sel aléatoire unique par enregistrement, puis vérifiés en temps constant via `crypto.timingSafeEqual`.
-- **Jetons de Session en Mémoire** : Le jeton Bearer est conservé uniquement en mémoire vive JavaScript côté navigateur (`src/services/apiClient.ts`) et n'est jamais écrit dans `localStorage` ou `sessionStorage`.
-- **Prévention des Injections SQL** : Toutes les requêtes PostgreSQL dans `server/db.ts` utilisent exclusivement des requêtes paramétrées (`$1, $2, ...`).
-- **Cloisonnement RBAC et Périmètre** : Chaque route REST et chaque flux WebSocket contrôlent le rôle (`admin`, `manager`, `viewer`) et l'habilitation sur le véhicule ciblé.
-- **Rétention CNDP (Loi 09-08)** : Un traitement planifié s'exécute toutes les 24 heures (`purgeExpiredTelemetryCNDP`) pour supprimer les points de télémétrie GPS historiques de plus de 6 mois, complété par une commande dédiée sur `/api/cndp/purge`.
-- **Traçabilité d'Audit** : Les connexions, échecs d'authentification, changements de rôle, créations d'utilisateurs, suppressions de véhicules et commandes de coupure moteur sont enregistrés dans `audit_logs`.
+- **Configuration Fail-Fast en Production** : Le démarrage de l'API échoue explicitement en mode `production` si `JWT_SECRET` est absent ou insuffisant, et les conteneurs applicatifs s'exécutent sous un utilisateur non-privilégié (`USER node`).
+- **Tickets WebSocket à Usage Unique** : L'authentification temps réel passe par un ticket aléatoire à durée de vie de 30 secondes consommé de façon atomique (`GETDEL` Redis), évitant d'exposer les jetons JWT dans les journaux de proxy.
+- **Protection des Identifiants** : Les mots de passe et codes PIN ETA sont hachés avec `crypto.scrypt` et vérifiés en temps constant via `crypto.timingSafeEqual`.
+- **Jetons de Session en Mémoire** : Le jeton Bearer est conservé uniquement en mémoire vive JavaScript côté navigateur (`src/services/apiClient.ts`).
+- **Prévention des Injections SQL** : Toutes les requêtes PostgreSQL utilisent des paramètres liés (`$1, $2, ...`).
+- **Rétention CNDP (Loi 09-08)** : Un planificateur BullMQ unique exécute la purge des données GPS de plus de 6 mois toutes les 24 heures, sans doublons même en multi-réplicas.
+- **Traçabilité d'Audit** : Les connexions, échecs, changements de rôle, créations d'utilisateurs, suppressions de véhicules et commandes de coupure moteur (y compris l'exécution confirmée par le worker) sont journalisés dans `audit_logs`.
 
 ---
 
 ## Tests et Vérification
 
-Exécuter la suite de tests automatisés, le contrôle de typage TypeScript et la compilation de production :
-
 ```bash
-# Exécuter les tests de télémétrie, géofencing, parité i18n et gestion de flotte (77 assertions)
+# Exécuter la suite de tests (77 assertions)
 npm test
 
-# Vérifier le typage strict TypeScript sur le frontend et le backend
+# Vérifier le typage strict TypeScript (frontend + backend)
 npm run lint
 
-# Générer le bundle de production optimisé dans dist/
-npm run build
+# Compiler le frontend (dist/) et les bundles serveur/worker/seed (dist-server/)
+npm run build && npm run build:server
+
+# Injecter ou réinitialiser les données de test PostgreSQL
+npm run db:seed
+npm run db:seed:force
 ```
 
 ---

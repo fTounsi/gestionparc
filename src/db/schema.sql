@@ -222,3 +222,42 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS alert_rules (
+  id TEXT PRIMARY KEY,
+  speed_threshold_kmh INTEGER NOT NULL DEFAULT 100,
+  service_hour_start TEXT NOT NULL DEFAULT '07:30',
+  service_hour_end TEXT NOT NULL DEFAULT '18:30',
+  idle_stop_limit_min INTEGER NOT NULL DEFAULT 30,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fuel_refills (
+  id TEXT PRIMARY KEY,
+  vehicle_id TEXT NOT NULL,
+  vehicle_plate TEXT NOT NULL,
+  driver_name TEXT NOT NULL,
+  station_name TEXT NOT NULL,
+  liters_added NUMERIC(8, 2) NOT NULL,
+  unit_price_mad NUMERIC(8, 2) NOT NULL,
+  total_cost_mad NUMERIC(10, 2) NOT NULL,
+  refill_date TEXT NOT NULL,
+  receipt_number TEXT NOT NULL,
+  fuel_type TEXT NOT NULL DEFAULT 'Gasoil 10ppm',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_fuel_refills_vehicle ON fuel_refills (vehicle_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS fuel_incidents (
+  id TEXT PRIMARY KEY,
+  vehicle_plate TEXT NOT NULL,
+  driver_name TEXT NOT NULL,
+  drop_liters NUMERIC(8, 2) NOT NULL,
+  incident_time TEXT NOT NULL,
+  location TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('critical', 'investigated', 'flagged')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+

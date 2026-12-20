@@ -19,12 +19,14 @@ import {
   Sparkles,
   Wrench
 } from 'lucide-react';
-import { AlertNotification, GeofenceZone, UserRole } from '../../types/fleet';
+import { AlertNotification, AlertRulesConfig, GeofenceZone, UserRole } from '../../types/fleet';
 import { translations, Language } from '../../i18n/translations';
 
 interface AlertsPanelProps {
   alerts: AlertNotification[];
   geofences: GeofenceZone[];
+  alertRules?: AlertRulesConfig;
+  onSaveAlertRules?: (rules: AlertRulesConfig) => void;
   currentRole: UserRole;
   lang: Language;
   onAcknowledgeAlert: (id: string) => void;
@@ -37,6 +39,8 @@ interface AlertsPanelProps {
 export const AlertsPanel: React.FC<AlertsPanelProps> = ({
   alerts,
   geofences,
+  alertRules,
+  onSaveAlertRules,
   currentRole,
   lang,
   onAcknowledgeAlert,
@@ -51,50 +55,29 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
   const [severityFilter, setSeverityFilter] = useState<'all' | 'critical' | 'warning'>('all');
   const [rulesSavedNotice, setRulesSavedNotice] = useState(false);
 
-  // Configurable rules state (Admin) persisted in localStorage
-  const [speedThreshold, setSpeedThreshold] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('flottemaestro_rules_v1');
-      if (saved) return JSON.parse(saved).speedThreshold ?? 100;
-    } catch {}
-    return 100;
-  });
-  const [serviceHourStart, setServiceHourStart] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('flottemaestro_rules_v1');
-      if (saved) return JSON.parse(saved).serviceHourStart ?? '07:30';
-    } catch {}
-    return '07:30';
-  });
-  const [serviceHourEnd, setServiceHourEnd] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('flottemaestro_rules_v1');
-      if (saved) return JSON.parse(saved).serviceHourEnd ?? '18:30';
-    } catch {}
-    return '18:30';
-  });
-  const [idleStopLimitMin, setIdleStopLimitMin] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('flottemaestro_rules_v1');
-      if (saved) return JSON.parse(saved).idleStopLimitMin ?? 30;
-    } catch {}
-    return 30;
-  });
+  // Configurable rules state (Admin) hydrated from backend database
+  const [speedThreshold, setSpeedThreshold] = useState<number>(alertRules?.speedThreshold ?? 100);
+  const [serviceHourStart, setServiceHourStart] = useState<string>(alertRules?.serviceHourStart ?? '07:30');
+  const [serviceHourEnd, setServiceHourEnd] = useState<string>(alertRules?.serviceHourEnd ?? '18:30');
+  const [idleStopLimitMin, setIdleStopLimitMin] = useState<number>(alertRules?.idleStopLimitMin ?? 30);
+
+  React.useEffect(() => {
+    if (!alertRules) return;
+    setSpeedThreshold(alertRules.speedThreshold);
+    setServiceHourStart(alertRules.serviceHourStart);
+    setServiceHourEnd(alertRules.serviceHourEnd);
+    setIdleStopLimitMin(alertRules.idleStopLimitMin);
+  }, [alertRules]);
 
   const handleSaveRules = () => {
-    try {
-      localStorage.setItem(
-        'flottemaestro_rules_v1',
-        JSON.stringify({
-          speedThreshold,
-          serviceHourStart,
-          serviceHourEnd,
-          idleStopLimitMin,
-        })
-      );
-      setRulesSavedNotice(true);
-      setTimeout(() => setRulesSavedNotice(false), 3500);
-    } catch {}
+    onSaveAlertRules?.({
+      speedThreshold,
+      serviceHourStart,
+      serviceHourEnd,
+      idleStopLimitMin,
+    });
+    setRulesSavedNotice(true);
+    setTimeout(() => setRulesSavedNotice(false), 3500);
   };
 
   const handleAcknowledgeAll = () => {

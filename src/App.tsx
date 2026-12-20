@@ -12,6 +12,9 @@ import {
   Vehicle, 
   Tracker, 
   AlertNotification, 
+  AlertRulesConfig,
+  FuelIncidentRecord,
+  FuelRefillRecord,
   GeofenceZone, 
   TripHistory, 
   User, 
@@ -80,6 +83,14 @@ export default function App() {
   const [trackers, setTrackers] = useState<Tracker[]>(mockTrackers);
   const [geofences, setGeofences] = useState<GeofenceZone[]>(mockGeofences);
   const [alerts, setAlerts] = useState<AlertNotification[]>(mockAlerts);
+  const [alertRules, setAlertRules] = useState<AlertRulesConfig>({
+    speedThreshold: 100,
+    serviceHourStart: '07:30',
+    serviceHourEnd: '18:30',
+    idleStopLimitMin: 30,
+  });
+  const [fuelRefills, setFuelRefills] = useState<FuelRefillRecord[]>([]);
+  const [fuelIncidents, setFuelIncidents] = useState<FuelIncidentRecord[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>(() =>
     normalizeDriversWithAssignments(mockDrivers, normalizeVehiclesWithDivisions(mockVehicles))
   );
@@ -122,6 +133,9 @@ export default function App() {
       setTrackers(state.trackers);
       setGeofences(state.geofences);
       setAlerts(state.alerts);
+      if (state.alertRules) setAlertRules(state.alertRules);
+      setFuelRefills(state.fuelRefills || []);
+      setFuelIncidents(state.fuelIncidents || []);
       setDrivers(normalizeDriversWithAssignments(state.drivers, state.vehicles));
       setDriverAwards(state.driverAwards || []);
     } catch (err) {
@@ -1229,6 +1243,13 @@ export default function App() {
                   <AlertsPanel
                     alerts={alerts}
                     geofences={geofences}
+                    alertRules={alertRules}
+                    onSaveAlertRules={(rules) => {
+                      setAlertRules(rules);
+                      apiClient.saveAlertRules(rules).catch((err) => {
+                        console.error('Failed to persist alert rules:', err);
+                      });
+                    }}
                     currentRole={currentUser.role}
                     lang={lang}
                     onAcknowledgeAlert={(id) => {
@@ -1260,6 +1281,28 @@ export default function App() {
                 <div className="flex-1 overflow-y-auto p-4 lg:p-6">
                   <FuelIntelligenceView
                     vehicles={vehicles}
+                    refills={fuelRefills}
+                    incidents={fuelIncidents}
+                    onAddRefill={(refill) => {
+                      setFuelRefills((prev) => [refill, ...prev]);
+                      apiClient.addFuelRefill(refill).catch((err) => {
+                        console.error('Failed to persist fuel refill:', err);
+                      });
+                    }}
+                    onAddIncident={(incident) => {
+                      setFuelIncidents((prev) => [incident, ...prev]);
+                      apiClient.addFuelIncident(incident).catch((err) => {
+                        console.error('Failed to persist fuel incident:', err);
+                      });
+                    }}
+                    onResolveIncident={(id) => {
+                      setFuelIncidents((prev) =>
+                        prev.map((inc) => (inc.id === id ? { ...inc, status: 'investigated' } : inc))
+                      );
+                      apiClient.resolveFuelIncident(id).catch((err) => {
+                        console.error('Failed to resolve fuel incident:', err);
+                      });
+                    }}
                     lang={lang}
                     onSimulateTheftAlert={(plate, drop) => {
                       const theftAlert: AlertNotification = {

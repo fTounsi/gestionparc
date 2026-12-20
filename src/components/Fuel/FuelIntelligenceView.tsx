@@ -19,41 +19,27 @@ import {
   FileText,
   Building2
 } from 'lucide-react';
-import { Vehicle } from '../../types/fleet';
+import { FuelIncidentRecord, FuelRefillRecord, Vehicle } from '../../types/fleet';
 import { Language } from '../../i18n/translations';
-
-interface FuelRecord {
-  id: string;
-  vehicleId: string;
-  vehiclePlate: string;
-  driverName: string;
-  stationName: string;
-  litersAdded: number;
-  unitPriceMad: number;
-  totalCostMad: number;
-  date: string;
-  receiptNumber: string;
-  fuelType: string;
-}
-
-interface SiphoningIncident {
-  id: string;
-  vehiclePlate: string;
-  driverName: string;
-  dropLiters: number;
-  time: string;
-  location: string;
-  status: 'critical' | 'investigated' | 'flagged';
-}
 
 interface FuelIntelligenceViewProps {
   vehicles: Vehicle[];
+  refills?: FuelRefillRecord[];
+  incidents?: FuelIncidentRecord[];
+  onAddRefill?: (refill: FuelRefillRecord) => void;
+  onAddIncident?: (incident: FuelIncidentRecord) => void;
+  onResolveIncident?: (id: string) => void;
   lang: Language;
   onSimulateTheftAlert: (vehiclePlate: string, dropLiters: number) => void;
 }
 
 export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
   vehicles,
+  refills,
+  incidents: incidentsProp,
+  onAddRefill,
+  onAddIncident,
+  onResolveIncident,
   lang,
   onSimulateTheftAlert
 }) => {
@@ -61,103 +47,22 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
   const [isAddRefillModalOpen, setIsAddRefillModalOpen] = useState(false);
   const [simulatedTheftNotice, setSimulatedTheftNotice] = useState<string | null>(null);
 
-  // Initial Fueling records persisted in localStorage
-  const [refillHistory, setRefillHistory] = useState<FuelRecord[]>(() => {
-    try {
-      const saved = localStorage.getItem('flottemaestro_fuel_refills_v1');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [
-      {
-        id: 'ref-1',
-        vehicleId: 'veh-1',
-        vehiclePlate: '12345-A-1',
-        driverName: 'Abdelilah Moussaoui',
-        stationName: 'Afriquia - Zenata Autoroute',
-        litersAdded: 180,
-        unitPriceMad: 13.85,
-        totalCostMad: 2493,
-        date: '24/09/2026 07:45',
-        receiptNumber: 'AFR-98412',
-        fuelType: 'Gasoil 10ppm'
-      },
-      {
-        id: 'ref-2',
-        vehicleId: 'veh-2',
-        vehiclePlate: '90123-A-1',
-        driverName: 'Mohamed Lemrabet',
-        stationName: 'TotalEnergies - Échangeur Mohammedia',
-        litersAdded: 210,
-        unitPriceMad: 13.90,
-        totalCostMad: 2919,
-        date: '23/09/2026 18:20',
-        receiptNumber: 'TOT-22019',
-        fuelType: 'Gasoil 10ppm'
-      },
-      {
-        id: 'ref-3',
-        vehicleId: 'veh-3',
-        vehiclePlate: '88776-B-6',
-        driverName: 'Yassine Belkacem',
-        stationName: 'Shell - Zone Industrielle Bouskoura',
-        litersAdded: 150,
-        unitPriceMad: 13.82,
-        totalCostMad: 2073,
-        date: '23/09/2026 11:30',
-        receiptNumber: 'SH-44918',
-        fuelType: 'Gasoil 10ppm'
-      },
-      {
-        id: 'ref-4',
-        vehicleId: 'veh-4',
-        vehiclePlate: '54321-A-1',
-        driverName: 'Mustapha El Amrani',
-        stationName: 'Winxo - Rocade Sud Casablanca',
-        litersAdded: 95,
-        unitPriceMad: 13.78,
-        totalCostMad: 1309.1,
-        date: '22/09/2026 09:10',
-        receiptNumber: 'WNX-77821',
-        fuelType: 'Gasoil 10ppm'
-      },
-    ];
-  });
-
-  // Siphoning incidents persisted in localStorage
-  const [incidents, setIncidents] = useState<SiphoningIncident[]>(() => {
-    try {
-      const saved = localStorage.getItem('flottemaestro_fuel_incidents_v1');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [
-      {
-        id: 'inc-1',
-        vehiclePlate: '88776-B-6',
-        driverName: 'Yassine Belkacem',
-        dropLiters: 48,
-        time: 'Hier à 02:45',
-        location: 'Stationnement non surveillé - Ain Harrouda',
-        status: 'critical'
-      }
-    ];
-  });
+  const [refillHistory, setRefillHistory] = useState<FuelRefillRecord[]>(refills || []);
+  const [incidents, setIncidents] = useState<FuelIncidentRecord[]>(incidentsProp || []);
 
   React.useEffect(() => {
-    try {
-      localStorage.setItem('flottemaestro_fuel_refills_v1', JSON.stringify(refillHistory));
-    } catch {}
-  }, [refillHistory]);
+    if (refills) setRefillHistory(refills);
+  }, [refills]);
 
   React.useEffect(() => {
-    try {
-      localStorage.setItem('flottemaestro_fuel_incidents_v1', JSON.stringify(incidents));
-    } catch {}
-  }, [incidents]);
+    if (incidentsProp) setIncidents(incidentsProp);
+  }, [incidentsProp]);
 
   const handleResolveIncident = (id: string) => {
     setIncidents((prev) =>
       prev.map((inc) => (inc.id === id ? { ...inc, status: 'investigated' } : inc))
     );
+    onResolveIncident?.(id);
   };
 
   const handleExportFuelCsv = () => {
@@ -195,7 +100,7 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
     const targetVeh = vehicles.find(v => v.fuelLevelPct > 40) || vehicles[0];
     const drop = 55;
 
-    const newInc: SiphoningIncident = {
+    const newInc: FuelIncidentRecord = {
       id: `inc-${Date.now()}`,
       vehiclePlate: targetVeh.plate,
       driverName: targetVeh.assignedDriver?.name || 'Chauffeur Non Assigné',
@@ -206,6 +111,7 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
     };
 
     setIncidents(prev => [newInc, ...prev]);
+    onAddIncident?.(newInc);
     onSimulateTheftAlert(targetVeh.plate, drop);
 
     setSimulatedTheftNotice(
@@ -224,7 +130,7 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
     const veh = vehicles.find(v => v.id === selectedVehId) || vehicles[0];
     const totalMad = Math.round(refillLiters * refillPrice * 10) / 10;
 
-    const newEntry: FuelRecord = {
+    const newEntry: FuelRefillRecord = {
       id: `ref-${Date.now()}`,
       vehicleId: veh.id,
       vehiclePlate: veh.plate,
@@ -239,6 +145,7 @@ export const FuelIntelligenceView: React.FC<FuelIntelligenceViewProps> = ({
     };
 
     setRefillHistory(prev => [newEntry, ...prev]);
+    onAddRefill?.(newEntry);
     setIsAddRefillModalOpen(false);
   };
 

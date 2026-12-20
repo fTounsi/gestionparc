@@ -241,3 +241,35 @@ export type ActiveSidebarTab =
 export type TopNavMode = 'portal' | 'mobile' | 'simulator' | 'api' | 'login_preview';
 
 export type ViewLayoutMode = 'split' | 'table' | 'map';
+
+export interface AlertRulesConfig {
+  speedThreshold: number;
+  serviceHourStart: string;
+  serviceHourEnd: string;
+  idleStopLimitMin: number;
+}
+
+export interface FuelRefillRecord {
+  id: string;
+  vehicleId: string;
+  vehiclePlate: string;
+  driverName: string;
+  stationName: string;
+  litersAdded: number;
+  unitPriceMad: number;
+  totalCostMad: number;
+  date: string;
+  receiptNumber: string;
+  fuelType: string;
+}
+
+export interface FuelIncidentRecord {
+  id: string;
+  vehiclePlate: string;
+  driverName: string;
+  dropLiters: number;
+  time: string;
+  location: string;
+  status: 'critical' | 'investigated' | 'flagged';
+}
+

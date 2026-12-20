@@ -1,7 +1,10 @@
 import {
   AlertNotification,
+  AlertRulesConfig,
   Driver,
   DriverAward,
+  FuelIncidentRecord,
+  FuelRefillRecord,
   GeofenceZone,
   Tracker,
   User,
@@ -35,13 +38,26 @@ export interface AuthStatusResponse {
 
 export interface FleetHealthResponse {
   ok: boolean;
-  storageMode: 'postgres' | 'file';
+  storageMode: 'postgres' | 'memory';
   traccar: {
     configured: boolean;
     reachable: boolean;
     url?: string;
     deviceCount?: number;
     error?: string;
+  };
+  queue?: {
+    mode: 'bullmq' | 'inline';
+    redisConfigured: boolean;
+    redisConnected: boolean;
+    waiting?: {
+      telemetryIngest: number;
+      traccarCommands: number;
+      maintenanceJobs: number;
+    };
+  };
+  realtime?: {
+    pubSubEnabled: boolean;
   };
   timestamp: string;
 }
@@ -53,9 +69,12 @@ export interface FleetStateResponse {
   trackers: Tracker[];
   geofences: GeofenceZone[];
   alerts: AlertNotification[];
+  alertRules: AlertRulesConfig;
+  fuelRefills: FuelRefillRecord[];
+  fuelIncidents: FuelIncidentRecord[];
   drivers: Driver[];
   driverAwards: DriverAward[];
-  storageMode: 'postgres' | 'file';
+  storageMode: 'postgres' | 'memory';
   traccar: FleetHealthResponse['traccar'];
 }
 
@@ -140,6 +159,12 @@ export const apiClient = {
     });
     setAuthToken(res.token);
     return res;
+  },
+
+  issueWsTicket(): Promise<{ ticket: string; expiresInSeconds: number }> {
+    return apiRequest<{ ticket: string; expiresInSeconds: number }>('/api/auth/ws-ticket', {
+      method: 'POST',
+    });
   },
 
   logout(): void {
@@ -298,6 +323,46 @@ export const apiClient = {
     );
   },
 
+  saveAlertRules(rules: AlertRulesConfig): Promise<{ alertRules: AlertRulesConfig }> {
+    return apiRequest<{ alertRules: AlertRulesConfig }>('/api/alert-rules', {
+      method: 'PUT',
+      body: JSON.stringify(rules),
+    });
+  },
+
+  addFuelRefill(
+    refill: FuelRefillRecord
+  ): Promise<{ refill: FuelRefillRecord; fuelRefills: FuelRefillRecord[] }> {
+    return apiRequest<{ refill: FuelRefillRecord; fuelRefills: FuelRefillRecord[] }>(
+      '/api/fuel/refills',
+      {
+        method: 'POST',
+        body: JSON.stringify(refill),
+      }
+    );
+  },
+
+  addFuelIncident(
+    incident: FuelIncidentRecord
+  ): Promise<{ incident: FuelIncidentRecord; fuelIncidents: FuelIncidentRecord[] }> {
+    return apiRequest<{ incident: FuelIncidentRecord; fuelIncidents: FuelIncidentRecord[] }>(
+      '/api/fuel/incidents',
+      {
+        method: 'POST',
+        body: JSON.stringify(incident),
+      }
+    );
+  },
+
+  resolveFuelIncident(
+    id: string
+  ): Promise<{ incident: FuelIncidentRecord; fuelIncidents: FuelIncidentRecord[] }> {
+    return apiRequest<{ incident: FuelIncidentRecord; fuelIncidents: FuelIncidentRecord[] }>(
+      `/api/fuel/incidents/${encodeURIComponent(id)}/resolve`,
+      { method: 'POST' }
+    );
+  },
+
   injectSimulatorPacket(
     vehicleId: string,
     speedDelta: number,
@@ -327,13 +392,26 @@ export const apiClient = {
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       const token = getAuthToken();
       if (!token || closedByClient) return;
 
+      let wsUrl: string;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
-      ws = new WebSocket(url);
+      try {
+        const { ticket } = await apiClient.issueWsTicket();
+        if (closedByClient || !getAuthToken()) return;
+        wsUrl = `${protocol}//${window.location.host}/ws?ticket=${encodeURIComponent(ticket)}`;
+      } catch {
+        if (!closedByClient && getAuthToken()) {
+          reconnectTimer = setTimeout(() => {
+            void connect();
+          }, 3000);
+        }
+        return;
+      }
+
+      ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
         onConnectionChange?.(true);
@@ -354,12 +432,14 @@ export const apiClient = {
       ws.onclose = () => {
         onConnectionChange?.(false);
         if (!closedByClient && getAuthToken()) {
-          reconnectTimer = setTimeout(connect, 3000);
+          reconnectTimer = setTimeout(() => {
+            void connect();
+          }, 3000);
         }
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
       closedByClient = true;

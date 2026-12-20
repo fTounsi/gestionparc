@@ -5,6 +5,17 @@ import { fleetDb, sanitizeUser, StoredUser } from './db';
 
 const EPHEMERAL_SIGNING_SECRET = crypto.randomBytes(32).toString('hex');
 
+export function assertProductionAuthConfig(): void {
+  if (process.env.NODE_ENV === 'production') {
+    const configured = process.env.JWT_SECRET?.trim();
+    if (!configured || configured.length < 16) {
+      throw new Error(
+        'JWT_SECRET environment variable (minimum 16 characters) is required in production mode.'
+      );
+    }
+  }
+}
+
 function getSigningSecret(): string {
   const configured = process.env.JWT_SECRET?.trim();
   return configured && configured.length >= 16 ? configured : EPHEMERAL_SIGNING_SECRET;

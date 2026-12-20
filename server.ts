@@ -5,6 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
 import {
+  assertProductionAuthConfig,
   AuthenticatedRequest,
   canAccessVehicle,
   extractBearerToken,
@@ -19,6 +20,7 @@ import {
   verifyUserLogin,
 } from './server/auth';
 import { fleetDb, sanitizeUser, StoredUser } from './server/db';
+import { fleetQueues } from './server/queues';
 import { realtimeHub } from './server/realtime';
 import { processTelemetryPacket } from './server/telemetryEngine';
 import {
@@ -31,10 +33,22 @@ import {
   getDefaultDivisionForDepartment,
   getDriverAssignedVehicleIds,
 } from './src/utils/fleetOrganization';
-import { AlertNotification, Driver, DriverAward, GeofenceZone, Tracker, Vehicle } from './src/types/fleet';
+import {
+  AlertNotification,
+  AlertRulesConfig,
+  Driver,
+  DriverAward,
+  FuelIncidentRecord,
+  FuelRefillRecord,
+  GeofenceZone,
+  Tracker,
+  Vehicle,
+} from './src/types/fleet';
 
 async function bootstrapServer() {
+  assertProductionAuthConfig();
   await fleetDb.init();
+  fleetQueues.init();
 
   const app = express();
   app.set('trust proxy', 1);
@@ -70,11 +84,18 @@ async function bootstrapServer() {
 
   // Public health endpoint (non-sensitive operational diagnostics)
   app.get('/api/health', async (_req, res) => {
-    const traccar = await getTraccarHealth();
+    const [traccar, queue] = await Promise.all([
+      getTraccarHealth(),
+      fleetQueues.getHealth(),
+    ]);
     res.json({
       ok: true,
       storageMode: fleetDb.getStorageMode(),
       traccar,
+      queue,
+      realtime: {
+        pubSubEnabled: realtimeHub.isPubSubEnabled(),
+      },
       timestamp: new Date().toISOString(),
     });
   });
@@ -185,6 +206,12 @@ async function bootstrapServer() {
     res.json({ user: req.authUser });
   });
 
+  // Short-lived single-use ticket for authenticating WebSocket connections without exposing JWTs in URLs
+  app.post('/api/auth/ws-ticket', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const issued = await realtimeHub.issueWsTicket(req.authUser!.id);
+    res.json(issued);
+  });
+
   app.post('/api/auth/switch-role', requireAuth, requireRoles('admin'), async (req: AuthenticatedRequest, res) => {
     const targetUserId = typeof req.body?.userId === 'string' ? req.body.userId : '';
     const target = fleetDb.findUserById(targetUserId);
@@ -221,6 +248,9 @@ async function bootstrapServer() {
       trackers: user.role === 'admin' ? fleetDb.getTrackers() : [],
       geofences: fleetDb.getGeofences(),
       alerts: fleetDb.getAlertsForUser(user),
+      alertRules: fleetDb.getAlertRules(),
+      fuelRefills: fleetDb.getFuelRefills(),
+      fuelIncidents: fleetDb.getFuelIncidents(),
       drivers: fleetDb.getDrivers(),
       driverAwards: fleetDb.getDriverAwards(),
       etaLinks: fleetDb.getEtaLinks().map(({ pinHash, ...rest }) => ({
@@ -376,15 +406,27 @@ async function bootstrapServer() {
     const willBeCut =
       typeof req.body?.active === 'boolean' ? req.body.active : !existing.immobilizerActive;
 
-    // Forward real command to Traccar if bound tracker exists
-    let traccarDispatch: { sent: boolean; detail?: string } = { sent: false };
+    // Forward real command to Traccar via BullMQ retry queue when Redis is ready, otherwise inline
+    let traccarDispatch: { sent: boolean; queued?: boolean; jobId?: string; detail?: string } = {
+      sent: false,
+    };
     if (existing.trackerId) {
       const numericDeviceId = Number(existing.trackerId.replace(/\D/g, ''));
       if (Number.isFinite(numericDeviceId) && numericDeviceId > 0) {
-        traccarDispatch = await sendTraccarEngineCommand(
-          numericDeviceId,
-          willBeCut ? 'engineStop' : 'engineResume'
-        );
+        const commandType = willBeCut ? 'engineStop' : 'engineResume';
+        const queued = await fleetQueues.enqueueTraccarCommand({
+          vehicleId: existing.id,
+          traccarDeviceId: numericDeviceId,
+          commandType,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          actorRole: req.authUser!.role,
+        });
+        if (queued.queued) {
+          traccarDispatch = { sent: false, queued: true, jobId: queued.jobId };
+        } else {
+          traccarDispatch = await sendTraccarEngineCommand(numericDeviceId, commandType);
+        }
       }
     }
 
@@ -728,6 +770,83 @@ async function bootstrapServer() {
     });
   });
 
+  app.put('/api/alert-rules', requireAuth, requireRoles('admin'), async (req: AuthenticatedRequest, res) => {
+    const body = req.body as Partial<AlertRulesConfig>;
+    const saved = await fleetDb.saveAlertRules(
+      {
+        speedThreshold: Number(body.speedThreshold) || 100,
+        serviceHourStart: typeof body.serviceHourStart === 'string' ? body.serviceHourStart : '07:30',
+        serviceHourEnd: typeof body.serviceHourEnd === 'string' ? body.serviceHourEnd : '18:30',
+        idleStopLimitMin: Number(body.idleStopLimitMin) || 30,
+      },
+      req.authUser!.id
+    );
+    await fleetDb.appendAuditLog({
+      actorUserId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      actorRole: req.authUser!.role,
+      action: 'ALERT_RULES_UPDATED',
+      resourceType: 'alert_rules',
+      resourceId: 'default',
+      metadata: { ...saved },
+    });
+    res.json({ alertRules: saved });
+  });
+
+  app.post('/api/fuel/refills', requireAuth, requireRoles('admin', 'manager'), async (req: AuthenticatedRequest, res) => {
+    const body = req.body as Partial<FuelRefillRecord>;
+    if (!body.vehicleId || !body.vehiclePlate || body.litersAdded == null) {
+      res.status(400).json({ error: 'Missing required fuel refill fields' });
+      return;
+    }
+    const litersAdded = Number(body.litersAdded);
+    const unitPriceMad = Number(body.unitPriceMad) || 13.85;
+    const record: FuelRefillRecord = {
+      id: body.id || `ref-${Date.now()}`,
+      vehicleId: body.vehicleId,
+      vehiclePlate: body.vehiclePlate,
+      driverName: body.driverName || 'Chauffeur',
+      stationName: body.stationName || 'Station Partenaire',
+      litersAdded,
+      unitPriceMad,
+      totalCostMad: Math.round(litersAdded * unitPriceMad * 10) / 10,
+      date: body.date || new Date().toLocaleDateString('fr-FR'),
+      receiptNumber: body.receiptNumber || `BON-${Date.now().toString().slice(-5)}`,
+      fuelType: body.fuelType || 'Gasoil 10ppm',
+    };
+    const saved = await fleetDb.addFuelRefill(record);
+    res.status(201).json({ refill: saved, fuelRefills: fleetDb.getFuelRefills() });
+  });
+
+  app.post('/api/fuel/incidents', requireAuth, requireRoles('admin', 'manager'), async (req: AuthenticatedRequest, res) => {
+    const body = req.body as Partial<FuelIncidentRecord>;
+    if (!body.vehiclePlate || body.dropLiters == null) {
+      res.status(400).json({ error: 'Missing required fuel incident fields' });
+      return;
+    }
+    const record: FuelIncidentRecord = {
+      id: body.id || `inc-${Date.now()}`,
+      vehiclePlate: body.vehiclePlate,
+      driverName: body.driverName || 'Chauffeur Non Assigné',
+      dropLiters: Number(body.dropLiters),
+      time: body.time || "À l'instant",
+      location: body.location || 'Casablanca',
+      status: body.status === 'flagged' || body.status === 'investigated' ? body.status : 'critical',
+    };
+    const saved = await fleetDb.addFuelIncident(record);
+    res.status(201).json({ incident: saved, fuelIncidents: fleetDb.getFuelIncidents() });
+  });
+
+  app.post('/api/fuel/incidents/:id/resolve', requireAuth, requireRoles('admin', 'manager'), async (req: AuthenticatedRequest, res) => {
+    const incidentId = String(req.params.id);
+    const updated = await fleetDb.resolveFuelIncident(incidentId);
+    if (!updated) {
+      res.status(404).json({ error: 'Fuel incident not found' });
+      return;
+    }
+    res.json({ incident: updated, fuelIncidents: fleetDb.getFuelIncidents() });
+  });
+
   app.get('/api/audit-logs', requireAuth, requireRoles('admin'), (_req, res) => {
     res.json({ logs: fleetDb.getAuditLogs() });
   });
@@ -898,7 +1017,7 @@ async function bootstrapServer() {
       };
     };
 
-    const result = await processTelemetryPacket({
+    const packetInput = {
       traccarDeviceId: body.device?.id ?? body.position?.deviceId,
       uniqueId: body.device?.uniqueId,
       latitude: body.position?.latitude,
@@ -910,7 +1029,17 @@ async function bootstrapServer() {
           ? body.position.attributes.ignition
           : undefined,
       eventType: body.event?.type,
-    });
+    };
+
+    // Fast async ingestion via BullMQ when Redis is available
+    const queued = await fleetQueues.enqueueTelemetryIngest(packetInput);
+    if (queued.queued) {
+      res.status(202).json({ ok: true, queued: true, jobId: queued.jobId });
+      return;
+    }
+
+    // Inline fallback for standalone no-Redis preview mode
+    const result = await processTelemetryPacket(packetInput);
 
     if (result.vehicle) {
       realtimeHub.broadcastVehicleUpdate(result.vehicle);
@@ -919,7 +1048,7 @@ async function bootstrapServer() {
       realtimeHub.broadcastAlert(alert);
     }
 
-    res.json({ ok: true, alertsGenerated: result.generatedAlerts.length });
+    res.json({ ok: true, queued: false, alertsGenerated: result.generatedAlerts.length });
   });
 
   app.post('/api/simulator/packet', requireAuth, requireRoles('admin', 'manager'), async (req, res) => {
@@ -952,14 +1081,21 @@ async function bootstrapServer() {
     res.json(result);
   });
 
-  // Periodic CNDP 6-month retention cleanup every 24h
-  setInterval(() => {
-    fleetDb.purgeExpiredTelemetryCNDP().catch((err) => {
-      console.error('[CNDP] Retention purge error:', err);
-    });
-  }, 24 * 60 * 60 * 1000);
+  // Schedule CNDP 6-month retention cleanup via BullMQ (single-run across replicas),
+  // falling back to in-process interval only in standalone mode without Redis.
+  let cndpInterval: ReturnType<typeof setInterval> | null = null;
+  const scheduledViaQueue = await fleetQueues.scheduleRepeatableMaintenanceJobs().catch(() => false);
+  if (!scheduledViaQueue) {
+    cndpInterval = setInterval(() => {
+      fleetDb.purgeExpiredTelemetryCNDP().catch((err) => {
+        console.error('[CNDP] Retention purge error:', err);
+      });
+    }, 24 * 60 * 60 * 1000);
+  }
 
-  // Vite middleware in dev OR static dist serving in production
+  // Dev uses Vite middleware; production serves static dist/ only if SERVE_STATIC !== 'false'
+  // (in Docker Compose, Caddy 2 serves the compiled frontend directly).
+  const serveStatic = process.env.SERVE_STATIC !== 'false';
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -967,23 +1103,40 @@ async function bootstrapServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
+  } else if (serveStatic) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
+  } else {
+    app.use((_req, res) => {
+      res.status(404).json({ error: 'API route not found' });
+    });
   }
 
   const server = http.createServer(app);
-  realtimeHub.attach(server);
+  await realtimeHub.attach(server);
 
   const port = Number(process.env.PORT || 3000);
   server.listen(port, '0.0.0.0', () => {
     console.log(
-      `[FlotteMaestro] Server listening on port ${port} (storage=${fleetDb.getStorageMode()})`
+      `[FlotteMaestro] Server listening on port ${port} (storage=${fleetDb.getStorageMode()}, queues=${
+        fleetQueues.isEnabled() ? 'bullmq' : 'inline'
+      }, serveStatic=${serveStatic})`
     );
   });
+
+  const shutdown = async () => {
+    console.log('[FlotteMaestro] Shutting down gracefully...');
+    if (cndpInterval) clearInterval(cndpInterval);
+    server.close();
+    await Promise.allSettled([realtimeHub.close(), fleetQueues.close(), fleetDb.close()]);
+    process.exit(0);
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 bootstrapServer().catch((err) => {

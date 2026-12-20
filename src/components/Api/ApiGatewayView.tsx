@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Terminal, Copy, Check, Database, Radio } from 'lucide-react';
+import { Terminal, Copy, Check, Database, Radio, Layers } from 'lucide-react';
 import { Language } from '../../i18n/translations';
 import { apiClient, FleetHealthResponse } from '../../services/apiClient';
 
@@ -74,7 +74,7 @@ export const ApiGatewayView: React.FC<ApiGatewayViewProps> = ({ lang = 'fr' }) =
 
       {/* Live Backend & Traccar Gateway Diagnostics */}
       {health && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Database className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -83,7 +83,7 @@ export const ApiGatewayView: React.FC<ApiGatewayViewProps> = ({ lang = 'fr' }) =
                   {lang === 'ar' ? 'محرك التخزين الخلفي' : 'Moteur de Persistance Backend'}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {health.storageMode === 'postgres' ? 'PostgreSQL 16 + PostGIS' : 'Serveur Express Persistant (Mode Sandbox)'}
+                  {health.storageMode === 'postgres' ? 'PostgreSQL 16 + PostGIS' : 'PostgreSQL non connecté (mémoire de prévisualisation)'}
                 </div>
               </div>
             </div>
@@ -116,6 +116,31 @@ export const ApiGatewayView: React.FC<ApiGatewayViewProps> = ({ lang = 'fr' }) =
               }`}
             >
               {health.traccar.reachable ? 'ONLINE' : 'STANDBY'}
+            </span>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <Layers className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  {lang === 'ar' ? 'طوابير BullMQ و Redis' : 'Files BullMQ & Pub/Sub'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {health.queue?.mode === 'bullmq' && health.queue.redisConnected
+                    ? `Redis actif • En attente: ${health.queue.waiting?.telemetryIngest ?? 0}`
+                    : 'Mode direct en mémoire (prêt pour Redis/BullMQ)'}
+                </div>
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold ${
+                health.queue?.redisConnected
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {health.queue?.redisConnected ? 'QUEUE' : 'INLINE'}
             </span>
           </div>
         </div>

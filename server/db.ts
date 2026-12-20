@@ -6,6 +6,9 @@ import {
   Vehicle,
   Tracker,
   AlertNotification,
+  AlertRulesConfig,
+  FuelIncidentRecord,
+  FuelRefillRecord,
   GeofenceZone,
   Driver,
   DriverAward,
@@ -77,6 +80,9 @@ export interface PersistedFleetState {
   trackers: Tracker[];
   geofences: GeofenceZone[];
   alerts: AlertNotification[];
+  alertRules: AlertRulesConfig;
+  fuelRefills: FuelRefillRecord[];
+  fuelIncidents: FuelIncidentRecord[];
   drivers: Driver[];
   driverAwards: DriverAward[];
   telemetryPoints: TelemetryPointRecord[];
@@ -84,21 +90,152 @@ export interface PersistedFleetState {
   auditLogs: AuditLogRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
-const DB_FILE = path.join(DATA_DIR, 'flottemaestro-db.json');
+export const DEFAULT_ALERT_RULES: AlertRulesConfig = {
+  speedThreshold: 100,
+  serviceHourStart: '07:30',
+  serviceHourEnd: '18:30',
+  idleStopLimitMin: 30,
+};
 
-function createSeedState(): PersistedFleetState {
+function buildSampleTelemetryCorridor(vehicles: Vehicle[]): TelemetryPointRecord[] {
+  const now = Date.now();
+  const points: TelemetryPointRecord[] = [];
+  const sampleTargets = vehicles.slice(0, 4);
+
+  // Generate 6 historical points per active truck along the Casablanca–Mohammedia–Rabat corridor
+  for (const veh of sampleTargets) {
+    for (let i = 5; i >= 0; i--) {
+      const offsetMin = i * 20;
+      const latOffset = i * 0.0085;
+      const lngOffset = i * 0.0062;
+      points.push({
+        id: `seed-pt-${veh.id}-${i}`,
+        vehicleId: veh.id,
+        latitude: Number((veh.latitude - latOffset).toFixed(5)),
+        longitude: Number((veh.longitude - lngOffset).toFixed(5)),
+        speedKmH: i === 0 ? veh.speedKmH : Math.max(42, Math.min(96, 68 + (i % 3) * 8)),
+        headingDeg: veh.headingDeg || 45,
+        ignition: true,
+        fuelLevelPct: Math.min(100, Number((veh.fuelLevelPct + i * 0.8).toFixed(1))),
+        batteryVoltage: veh.batteryVoltage || 24.2,
+        recordedAt: new Date(now - offsetMin * 60 * 1000).toISOString(),
+      });
+    }
+  }
+  return points;
+}
+
+export function createSeedState(): PersistedFleetState {
   const normalizedVehicles = normalizeVehiclesWithDivisions(mockVehicles);
   const normalizedDrivers = normalizeDriversWithAssignments(mockDrivers, normalizedVehicles);
+  const topDriver = normalizedDrivers[0];
+
+  const driverAwards: DriverAward[] = topDriver
+    ? [
+        {
+          id: 'awd-seed-2026-11',
+          monthKey: '2026-11',
+          monthLabel: 'Novembre 2026',
+          driverId: topDriver.id,
+          driverName: topDriver.name,
+          department: topDriver.department,
+          division: topDriver.division || 'Division Principale',
+          compositeScore: 94.5,
+          ecoScore: topDriver.ecoScore,
+          fuelEfficiencyL100km: topDriver.fuelEfficiencyL100km,
+          violationsCount: 0,
+          totalDistanceKm: 4120,
+          awardedBy: 'Karim Bennani',
+          awardedAt: '2026-12-01',
+          note: 'Performance exemplaire sur l’axe Casablanca – Tanger Med.',
+        },
+      ]
+    : [];
+
   return {
     users: mockUsers.map((u) => ({ ...u })),
     vehicles: normalizedVehicles,
     trackers: mockTrackers.map((t) => ({ ...t })),
     geofences: mockGeofences.map((g) => ({ ...g })),
     alerts: mockAlerts.map((a) => ({ ...a })),
+    alertRules: { ...DEFAULT_ALERT_RULES },
+    fuelRefills: [
+      {
+        id: 'ref-1',
+        vehicleId: 'veh-1',
+        vehiclePlate: '12345-A-1',
+        driverName: 'Abdelilah Moussaoui',
+        stationName: 'Afriquia - Zenata Autoroute',
+        litersAdded: 180,
+        unitPriceMad: 13.85,
+        totalCostMad: 2493,
+        date: '20/12/2026 07:45',
+        receiptNumber: 'AFR-98412',
+        fuelType: 'Gasoil 10ppm',
+      },
+      {
+        id: 'ref-2',
+        vehicleId: 'veh-2',
+        vehiclePlate: '90123-A-1',
+        driverName: 'Mohamed Lemrabet',
+        stationName: 'TotalEnergies - Échangeur Mohammedia',
+        litersAdded: 210,
+        unitPriceMad: 13.9,
+        totalCostMad: 2919,
+        date: '19/12/2026 18:20',
+        receiptNumber: 'TOT-22019',
+        fuelType: 'Gasoil 10ppm',
+      },
+      {
+        id: 'ref-3',
+        vehicleId: 'veh-3',
+        vehiclePlate: '88776-B-6',
+        driverName: 'Yassine Belkacem',
+        stationName: 'Shell - Zone Industrielle Bouskoura',
+        litersAdded: 150,
+        unitPriceMad: 13.82,
+        totalCostMad: 2073,
+        date: '19/12/2026 11:30',
+        receiptNumber: 'SH-44918',
+        fuelType: 'Gasoil 10ppm',
+      },
+      {
+        id: 'ref-4',
+        vehicleId: 'veh-4',
+        vehiclePlate: '54321-A-1',
+        driverName: 'Mustapha El Amrani',
+        stationName: 'Winxo - Rocade Sud Casablanca',
+        litersAdded: 95,
+        unitPriceMad: 13.78,
+        totalCostMad: 1309.1,
+        date: '18/12/2026 09:10',
+        receiptNumber: 'WNX-77821',
+        fuelType: 'Gasoil 10ppm',
+      },
+    ],
+    fuelIncidents: [
+      {
+        id: 'inc-1',
+        vehiclePlate: '88776-B-6',
+        driverName: 'Yassine Belkacem',
+        dropLiters: 48,
+        time: 'Hier à 02:45',
+        location: 'Stationnement non surveillé - Ain Harrouda',
+        status: 'critical',
+      },
+      {
+        id: 'inc-2',
+        vehiclePlate: '90123-A-1',
+        driverName: 'Mohamed Lemrabet',
+        dropLiters: 22,
+        time: 'Il y a 3 jours',
+        location: 'Aire de repos Berrechid A3',
+        status: 'investigated',
+      },
+    ],
     drivers: normalizedDrivers,
-    driverAwards: [],
-    telemetryPoints: [],
+    driverAwards,
+    telemetryPoints: buildSampleTelemetryCorridor(normalizedVehicles),
     etaLinks: [
       {
         id: 'eta-1',
@@ -114,8 +251,32 @@ function createSeedState(): PersistedFleetState {
         createdBy: 'user-karim',
         createdAt: new Date().toISOString(),
       },
+      {
+        id: 'eta-2',
+        token: 'live_tk_48920194012',
+        vehicleId: 'veh-2',
+        customerName: 'Marjane Holding - Hub Bouskoura',
+        destinationAddress: 'Parc Industriel CFCIM, Bouskoura',
+        orderReference: 'CMD-2026-8842',
+        etaMinutes: 42,
+        expiresAt: new Date(Date.now() + 6 * 3600 * 1000).toISOString(),
+        status: 'active',
+        viewsCount: 7,
+        createdBy: 'user-rachid',
+        createdAt: new Date().toISOString(),
+      },
     ],
-    auditLogs: [],
+    auditLogs: [
+      {
+        id: 'aud-seed-1',
+        actorEmail: 'system@flottemaestro.ma',
+        actorRole: 'admin',
+        action: 'DB_SEED_INITIALIZED',
+        resourceType: 'system',
+        metadata: { vehicles: normalizedVehicles.length, drivers: normalizedDrivers.length },
+        createdAt: new Date().toISOString(),
+      },
+    ],
   };
 }
 
@@ -127,64 +288,53 @@ export function sanitizeUser(user: StoredUser): User {
 class FleetDatabase {
   private pool: Pool | null = null;
   private state: PersistedFleetState = createSeedState();
-  private writeQueue: Promise<void> = Promise.resolve();
-  private mode: 'postgres' | 'file' = 'file';
+  private mode: 'postgres' | 'memory' = 'memory';
 
   async init(): Promise<void> {
     const dbUrl = process.env.DATABASE_URL?.trim();
-    if (dbUrl) {
-      try {
-        this.pool = new Pool({ connectionString: dbUrl });
-        await this.pool.query('SELECT 1');
-        this.mode = 'postgres';
-        await this.ensurePostgresSchemaAndSeed();
-        return;
-      } catch (err) {
-        console.warn('[DB] PostgreSQL unavailable, falling back to local server store:', err);
-        this.pool = null;
-        this.mode = 'file';
-      }
+    const isProd = process.env.NODE_ENV === 'production';
+
+    if (isProd && !dbUrl) {
+      throw new Error(
+        'DATABASE_URL environment variable is required in production mode (local file storage is disabled).'
+      );
     }
 
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    try {
-      const raw = await fs.readFile(DB_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedFleetState>;
-      const vehicles = normalizeVehiclesWithDivisions(parsed.vehicles || mockVehicles);
-      const drivers = normalizeDriversWithAssignments(parsed.drivers || mockDrivers, vehicles);
-      this.state = {
-        ...createSeedState(),
-        ...parsed,
-        vehicles,
-        drivers,
-      };
-    } catch {
-      this.state = createSeedState();
-      await this.flushFile();
+    if (dbUrl) {
+      this.pool = new Pool({ connectionString: dbUrl });
+      await this.pool.query('SELECT 1');
+      this.mode = 'postgres';
+      await this.ensurePostgresSchemaAndSeed();
+      return;
     }
+
+    // Non-production preview without external PostgreSQL: ephemeral in-memory seed (no local disk writes)
+    this.mode = 'memory';
+    this.state = createSeedState();
   }
 
-  getStorageMode(): 'postgres' | 'file' {
+  getStorageMode(): 'postgres' | 'memory' {
     return this.mode;
   }
 
-  private async ensurePostgresSchemaAndSeed(): Promise<void> {
-    if (!this.pool) return;
+  async ensurePostgresSchemaAndSeed(forceReseed = false): Promise<{ seeded: boolean }> {
+    if (!this.pool) return { seeded: false };
+
     const schemaPath = path.resolve(process.cwd(), 'src', 'db', 'schema.sql');
-    try {
-      const schemaSql = await fs.readFile(schemaPath, 'utf8');
-      await this.pool.query(schemaSql);
-    } catch (err) {
-      console.warn('[DB] Could not run schema.sql automatically (may already exist):', err);
-    }
+    const schemaSql = await fs.readFile(schemaPath, 'utf8');
+    await this.pool.query(schemaSql);
 
     const { rows } = await this.pool.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM users');
-    if (Number(rows[0]?.cnt || 0) === 0) {
+    const isEmpty = Number(rows[0]?.cnt || 0) === 0;
+
+    if (isEmpty || forceReseed) {
       const seed = createSeedState();
       await this.replaceAllPostgres(seed);
-    } else {
-      await this.loadFromPostgres();
+      return { seeded: true };
     }
+
+    await this.loadFromPostgres();
+    return { seeded: false };
   }
 
   private async loadFromPostgres(): Promise<void> {
@@ -197,6 +347,9 @@ class FleetDatabase {
       awardsRes,
       geofencesRes,
       alertsRes,
+      alertRulesRes,
+      fuelRefillsRes,
+      fuelIncidentsRes,
       etaRes,
       auditRes,
     ] = await Promise.all([
@@ -207,6 +360,9 @@ class FleetDatabase {
       this.pool.query('SELECT * FROM driver_awards ORDER BY created_at DESC'),
       this.pool.query('SELECT * FROM geofence_zones ORDER BY created_at DESC'),
       this.pool.query('SELECT * FROM alerts ORDER BY created_at DESC LIMIT 200'),
+      this.pool.query(`SELECT * FROM alert_rules WHERE id = 'default' LIMIT 1`),
+      this.pool.query('SELECT * FROM fuel_refills ORDER BY created_at DESC LIMIT 200'),
+      this.pool.query('SELECT * FROM fuel_incidents ORDER BY created_at DESC LIMIT 200'),
       this.pool.query('SELECT * FROM eta_share_links ORDER BY created_at DESC LIMIT 100'),
       this.pool.query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200'),
     ]);
@@ -278,6 +434,16 @@ class FleetDatabase {
       complianceStatus: r.compliance_status,
     }));
 
+    const ruleRow = alertRulesRes.rows[0];
+    const alertRules: AlertRulesConfig = ruleRow
+      ? {
+          speedThreshold: Number(ruleRow.speed_threshold_kmh),
+          serviceHourStart: String(ruleRow.service_hour_start),
+          serviceHourEnd: String(ruleRow.service_hour_end),
+          idleStopLimitMin: Number(ruleRow.idle_stop_limit_min),
+        }
+      : { ...DEFAULT_ALERT_RULES };
+
     this.state = {
       users: usersRes.rows.map((r) => ({
         id: r.id,
@@ -341,6 +507,29 @@ class FleetDatabase {
         speed: r.speed != null ? Number(r.speed) : undefined,
         threshold: r.threshold || undefined,
       })),
+      alertRules,
+      fuelRefills: fuelRefillsRes.rows.map((r) => ({
+        id: r.id,
+        vehicleId: r.vehicle_id,
+        vehiclePlate: r.vehicle_plate,
+        driverName: r.driver_name,
+        stationName: r.station_name,
+        litersAdded: Number(r.liters_added),
+        unitPriceMad: Number(r.unit_price_mad),
+        totalCostMad: Number(r.total_cost_mad),
+        date: r.refill_date,
+        receiptNumber: r.receipt_number,
+        fuelType: r.fuel_type,
+      })),
+      fuelIncidents: fuelIncidentsRes.rows.map((r) => ({
+        id: r.id,
+        vehiclePlate: r.vehicle_plate,
+        driverName: r.driver_name,
+        dropLiters: Number(r.drop_liters),
+        time: r.incident_time,
+        location: r.location,
+        status: r.status,
+      })),
       telemetryPoints: [],
       etaLinks: etaRes.rows.map((r) => ({
         id: r.id,
@@ -376,7 +565,32 @@ class FleetDatabase {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('TRUNCATE TABLE driver_vehicle_assignments, driver_awards, alerts, geofence_zones, vehicles, trackers, drivers, users, eta_share_links RESTART IDENTITY CASCADE');
+      await client.query(
+        'TRUNCATE TABLE driver_vehicle_assignments, driver_awards, telemetry_points, alerts, alert_rules, fuel_refills, fuel_incidents, geofence_zones, vehicles, trackers, drivers, users, eta_share_links, divisions, departments RESTART IDENTITY CASCADE'
+      );
+
+      // Populate normalized departments & divisions catalogs
+      const uniqueDepts = new Set<string>();
+      const uniqueDivisions = new Set<string>();
+      for (const v of seed.vehicles) {
+        if (v.department) uniqueDepts.add(v.department);
+        if (v.department && v.division) uniqueDivisions.add(`${v.department}||${v.division}`);
+      }
+      for (const dept of uniqueDepts) {
+        const deptId = `dept-${dept.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+        await client.query(
+          `INSERT INTO departments (id, name) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+          [deptId, dept]
+        );
+      }
+      for (const combo of uniqueDivisions) {
+        const [deptName, divName] = combo.split('||');
+        const divId = `div-${combo.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+        await client.query(
+          `INSERT INTO divisions (id, department_name, name) VALUES ($1, $2, $3) ON CONFLICT (department_name, name) DO NOTHING`,
+          [divId, deptName, divName]
+        );
+      }
 
       for (const u of seed.users) {
         await client.query(
@@ -468,6 +682,7 @@ class FleetDatabase {
       }
 
       for (const d of seed.drivers) {
+        const ids = getDriverAssignedVehicleIds(d);
         await client.query(
           `INSERT INTO drivers (
              id, name, cin, phone, license_number, license_category, license_expiry,
@@ -499,7 +714,7 @@ class FleetDatabase {
             d.department,
             d.division || null,
             d.assignedVehicleId || null,
-            JSON.stringify(getDriverAssignedVehicleIds(d)),
+            JSON.stringify(ids),
             d.avatar || null,
             d.ecoScore,
             d.safetyScore,
@@ -518,6 +733,44 @@ class FleetDatabase {
             d.restHoursTodayMinutes,
             d.nightDrivingMinutes,
             d.complianceStatus,
+          ]
+        );
+
+        for (const vid of ids) {
+          if (seed.vehicles.some((v) => v.id === vid)) {
+            await client.query(
+              `INSERT INTO driver_vehicle_assignments (driver_id, vehicle_id, is_active)
+               VALUES ($1, $2, $3)
+               ON CONFLICT (driver_id, vehicle_id) DO UPDATE SET is_active = EXCLUDED.is_active`,
+              [d.id, vid, d.assignedVehicleId === vid]
+            );
+          }
+        }
+      }
+
+      for (const award of seed.driverAwards) {
+        await client.query(
+          `INSERT INTO driver_awards (
+             id, month_key, month_label, driver_id, driver_name, department, division,
+             composite_score, eco_score, fuel_efficiency_l100km, violations_count, total_distance_km,
+             awarded_by, awarded_at, note
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+          [
+            award.id,
+            award.monthKey,
+            award.monthLabel,
+            award.driverId,
+            award.driverName,
+            award.department,
+            award.division,
+            award.compositeScore,
+            award.ecoScore,
+            award.fuelEfficiencyL100km,
+            award.violationsCount,
+            award.totalDistanceKm,
+            award.awardedBy,
+            award.awardedAt,
+            award.note || null,
           ]
         );
       }
@@ -556,6 +809,68 @@ class FleetDatabase {
         );
       }
 
+      await client.query(
+        `INSERT INTO alert_rules (id, speed_threshold_kmh, service_hour_start, service_hour_end, idle_stop_limit_min)
+         VALUES ('default', $1, $2, $3, $4)`,
+        [
+          seed.alertRules.speedThreshold,
+          seed.alertRules.serviceHourStart,
+          seed.alertRules.serviceHourEnd,
+          seed.alertRules.idleStopLimitMin,
+        ]
+      );
+
+      for (const refill of seed.fuelRefills) {
+        await client.query(
+          `INSERT INTO fuel_refills (
+             id, vehicle_id, vehicle_plate, driver_name, station_name,
+             liters_added, unit_price_mad, total_cost_mad, refill_date, receipt_number, fuel_type
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [
+            refill.id,
+            refill.vehicleId,
+            refill.vehiclePlate,
+            refill.driverName,
+            refill.stationName,
+            refill.litersAdded,
+            refill.unitPriceMad,
+            refill.totalCostMad,
+            refill.date,
+            refill.receiptNumber,
+            refill.fuelType,
+          ]
+        );
+      }
+
+      for (const inc of seed.fuelIncidents) {
+        await client.query(
+          `INSERT INTO fuel_incidents (id, vehicle_plate, driver_name, drop_liters, incident_time, location, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [inc.id, inc.vehiclePlate, inc.driverName, inc.dropLiters, inc.time, inc.location, inc.status]
+        );
+      }
+
+      for (const pt of seed.telemetryPoints) {
+        await client.query(
+          `INSERT INTO telemetry_points (
+             vehicle_id, traccar_device_id, latitude, longitude, speed_kmh, heading_deg,
+             ignition, fuel_level_pct, battery_voltage, geom, recorded_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ST_SetSRID(ST_MakePoint($4, $3), 4326), $10)`,
+          [
+            pt.vehicleId,
+            pt.traccarDeviceId ?? null,
+            pt.latitude,
+            pt.longitude,
+            pt.speedKmH,
+            pt.headingDeg,
+            pt.ignition,
+            pt.fuelLevelPct ?? null,
+            pt.batteryVoltage ?? null,
+            pt.recordedAt,
+          ]
+        );
+      }
+
       for (const eta of seed.etaLinks) {
         await client.query(
           `INSERT INTO eta_share_links (
@@ -579,6 +894,22 @@ class FleetDatabase {
         );
       }
 
+      for (const log of seed.auditLogs) {
+        await client.query(
+          `INSERT INTO audit_logs (actor_user_id, actor_email, actor_role, action, resource_type, resource_id, metadata)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+          [
+            log.actorUserId || null,
+            log.actorEmail || null,
+            log.actorRole || null,
+            log.action,
+            log.resourceType,
+            log.resourceId || null,
+            JSON.stringify(log.metadata || {}),
+          ]
+        );
+      }
+
       await client.query('COMMIT');
       this.state = seed;
     } catch (err) {
@@ -587,14 +918,6 @@ class FleetDatabase {
     } finally {
       client.release();
     }
-  }
-
-  private async flushFile(): Promise<void> {
-    this.writeQueue = this.writeQueue.then(async () => {
-      await fs.mkdir(DATA_DIR, { recursive: true });
-      await fs.writeFile(DB_FILE, JSON.stringify(this.state, null, 2), 'utf8');
-    });
-    await this.writeQueue;
   }
 
   getUsers(): StoredUser[] {
@@ -626,8 +949,6 @@ class FleetDatabase {
         passwordHash,
         userId,
       ]);
-    } else {
-      await this.flushFile();
     }
   }
 
@@ -649,8 +970,6 @@ class FleetDatabase {
           newUser.passwordHash || null,
         ]
       );
-    } else {
-      await this.flushFile();
     }
     return sanitizeUser(newUser);
   }
@@ -682,6 +1001,112 @@ class FleetDatabase {
     if (user.role === 'admin') return this.state.alerts;
     const visibleVehIds = new Set(this.getVehiclesForUser(user).map((v) => v.id));
     return this.state.alerts.filter((a) => visibleVehIds.has(a.vehicleId));
+  }
+
+  getAlertRules(): AlertRulesConfig {
+    return this.state.alertRules;
+  }
+
+  async saveAlertRules(rules: AlertRulesConfig, actorUserId: string): Promise<AlertRulesConfig> {
+    this.state.alertRules = {
+      speedThreshold: Number(rules.speedThreshold) || 100,
+      serviceHourStart: rules.serviceHourStart || '07:30',
+      serviceHourEnd: rules.serviceHourEnd || '18:30',
+      idleStopLimitMin: Number(rules.idleStopLimitMin) || 30,
+    };
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO alert_rules (id, speed_threshold_kmh, service_hour_start, service_hour_end, idle_stop_limit_min, updated_by, updated_at)
+         VALUES ('default', $1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           speed_threshold_kmh = EXCLUDED.speed_threshold_kmh,
+           service_hour_start = EXCLUDED.service_hour_start,
+           service_hour_end = EXCLUDED.service_hour_end,
+           idle_stop_limit_min = EXCLUDED.idle_stop_limit_min,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [
+          this.state.alertRules.speedThreshold,
+          this.state.alertRules.serviceHourStart,
+          this.state.alertRules.serviceHourEnd,
+          this.state.alertRules.idleStopLimitMin,
+          actorUserId,
+        ]
+      );
+    }
+    return this.state.alertRules;
+  }
+
+  getFuelRefills(): FuelRefillRecord[] {
+    return this.state.fuelRefills;
+  }
+
+  async addFuelRefill(record: FuelRefillRecord): Promise<FuelRefillRecord> {
+    this.state.fuelRefills = [record, ...this.state.fuelRefills];
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO fuel_refills (
+           id, vehicle_id, vehicle_plate, driver_name, station_name,
+           liters_added, unit_price_mad, total_cost_mad, refill_date, receipt_number, fuel_type
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          record.id,
+          record.vehicleId,
+          record.vehiclePlate,
+          record.driverName,
+          record.stationName,
+          record.litersAdded,
+          record.unitPriceMad,
+          record.totalCostMad,
+          record.date,
+          record.receiptNumber,
+          record.fuelType,
+        ]
+      );
+    }
+    return record;
+  }
+
+  getFuelIncidents(): FuelIncidentRecord[] {
+    return this.state.fuelIncidents;
+  }
+
+  async addFuelIncident(record: FuelIncidentRecord): Promise<FuelIncidentRecord> {
+    this.state.fuelIncidents = [record, ...this.state.fuelIncidents];
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO fuel_incidents (id, vehicle_plate, driver_name, drop_liters, incident_time, location, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          record.id,
+          record.vehiclePlate,
+          record.driverName,
+          record.dropLiters,
+          record.time,
+          record.location,
+          record.status,
+        ]
+      );
+    }
+    return record;
+  }
+
+  async resolveFuelIncident(id: string): Promise<FuelIncidentRecord | undefined> {
+    let target: FuelIncidentRecord | undefined;
+    this.state.fuelIncidents = this.state.fuelIncidents.map((inc) => {
+      if (inc.id === id) {
+        target = { ...inc, status: 'investigated' };
+        return target;
+      }
+      return inc;
+    });
+    if (this.pool && target) {
+      await this.pool.query(
+        `UPDATE fuel_incidents SET status = 'investigated' WHERE id = $1`,
+        [id]
+      );
+    }
+    return target;
   }
 
   getDrivers(): Driver[] {
@@ -784,8 +1209,6 @@ class FleetDatabase {
           v.tempCelsius ?? null,
         ]
       );
-    } else {
-      await this.flushFile();
     }
     return v;
   }
@@ -807,8 +1230,6 @@ class FleetDatabase {
     if (this.pool) {
       await this.pool.query('DELETE FROM vehicles WHERE id = $1', [vehicleId]);
       await this.pool.query('UPDATE trackers SET vehicle_id = NULL WHERE vehicle_id = $1', [vehicleId]);
-    } else {
-      await this.flushFile();
     }
   }
 
@@ -849,8 +1270,6 @@ class FleetDatabase {
           t.firmwareVersion,
         ]
       );
-    } else {
-      await this.flushFile();
     }
     return t;
   }
@@ -863,8 +1282,6 @@ class FleetDatabase {
     if (this.pool) {
       await this.pool.query('DELETE FROM trackers WHERE id = $1', [trackerId]);
       await this.pool.query('UPDATE vehicles SET tracker_id = NULL WHERE tracker_id = $1', [trackerId]);
-    } else {
-      await this.flushFile();
     }
   }
 
@@ -885,8 +1302,6 @@ class FleetDatabase {
       await this.pool.query('UPDATE vehicles SET tracker_id = $1 WHERE id = $2', [trackerId, vehicleId]);
       await this.pool.query('UPDATE trackers SET vehicle_id = NULL WHERE vehicle_id = $1', [vehicleId]);
       await this.pool.query('UPDATE trackers SET vehicle_id = $1 WHERE id = $2', [vehicleId, trackerId]);
-    } else {
-      await this.flushFile();
     }
 
     return { vehicles: this.state.vehicles, trackers: this.state.trackers };
@@ -921,8 +1336,6 @@ class FleetDatabase {
         await this.pool.query('UPDATE trackers SET vehicle_id = NULL WHERE id = $1', [targetTrackerId]);
         await this.pool.query('UPDATE vehicles SET tracker_id = NULL WHERE tracker_id = $1', [targetTrackerId]);
       }
-    } else {
-      await this.flushFile();
     }
 
     return { vehicles: this.state.vehicles, trackers: this.state.trackers };
@@ -1003,8 +1416,6 @@ class FleetDatabase {
           normalized.complianceStatus,
         ]
       );
-    } else {
-      await this.flushFile();
     }
     return normalized;
   }
@@ -1057,8 +1468,6 @@ class FleetDatabase {
       } finally {
         client.release();
       }
-    } else {
-      await this.flushFile();
     }
     return synced;
   }
@@ -1106,8 +1515,6 @@ class FleetDatabase {
           award.note || null,
         ]
       );
-    } else {
-      await this.flushFile();
     }
     return this.state.driverAwards;
   }
@@ -1131,8 +1538,6 @@ class FleetDatabase {
            active = EXCLUDED.active`,
         [zone.id, zone.name, zone.nameAr, zone.type, zone.color, JSON.stringify(zone), zone.active ?? true]
       );
-    } else {
-      await this.flushFile();
     }
     return zone;
   }
@@ -1141,8 +1546,6 @@ class FleetDatabase {
     this.state.geofences = this.state.geofences.filter((z) => z.id !== id);
     if (this.pool) {
       await this.pool.query('DELETE FROM geofence_zones WHERE id = $1', [id]);
-    } else {
-      await this.flushFile();
     }
   }
 
@@ -1176,8 +1579,6 @@ class FleetDatabase {
           alert.threshold ?? null,
         ]
       );
-    } else {
-      await this.flushFile();
     }
     return alert;
   }
@@ -1196,8 +1597,6 @@ class FleetDatabase {
         'UPDATE alerts SET acknowledged = TRUE, acknowledged_by = $1 WHERE id = $2',
         [actorUserId, alertId]
       );
-    } else if (target) {
-      await this.flushFile();
     }
     return target;
   }
@@ -1223,8 +1622,6 @@ class FleetDatabase {
           point.recordedAt,
         ]
       );
-    } else {
-      await this.flushFile();
     }
   }
 
@@ -1251,8 +1648,6 @@ class FleetDatabase {
           link.createdBy,
         ]
       );
-    } else {
-      await this.flushFile();
     }
     return link;
   }
@@ -1267,8 +1662,6 @@ class FleetDatabase {
     );
     if (this.pool) {
       await this.pool.query('UPDATE eta_share_links SET views_count = views_count + 1 WHERE token = $1', [token]);
-    } else {
-      await this.flushFile();
     }
   }
 
@@ -1293,8 +1686,6 @@ class FleetDatabase {
           JSON.stringify(record.metadata || {}),
         ]
       );
-    } else {
-      await this.flushFile();
     }
   }
 
@@ -1304,7 +1695,7 @@ class FleetDatabase {
     this.state.telemetryPoints = this.state.telemetryPoints.filter(
       (p) => new Date(p.recordedAt).getTime() >= sixMonthsAgo
     );
-    const removedLocal = before - this.state.telemetryPoints.length;
+    const removedMemory = before - this.state.telemetryPoints.length;
 
     if (this.pool) {
       const res = await this.pool.query(
@@ -1312,12 +1703,10 @@ class FleetDatabase {
       );
       return res.rowCount || 0;
     }
-    if (removedLocal > 0) await this.flushFile();
-    return removedLocal;
+    return removedMemory;
   }
 
   async resetDemoData(): Promise<PersistedFleetState> {
-    // Preserve claimed password hashes if already set on users so demo reset doesn't lock out admin
     const existingHashes = new Map(this.state.users.map((u) => [u.id, u.passwordHash]));
     const seed = createSeedState();
     seed.users = seed.users.map((u) => ({ ...u, passwordHash: existingHashes.get(u.id) }));
@@ -1326,9 +1715,12 @@ class FleetDatabase {
       await this.replaceAllPostgres(seed);
     } else {
       this.state = seed;
-      await this.flushFile();
     }
     return this.state;
+  }
+
+  async close(): Promise<void> {
+    await this.pool?.end();
   }
 }
 
